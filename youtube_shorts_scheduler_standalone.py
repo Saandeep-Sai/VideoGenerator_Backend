@@ -72,6 +72,11 @@ for key_name in ["OPENROUTER_API_KEY"] + [f"OPENROUTER_API_KEY_{i}" for i in ran
 # Default: 4 uploads per day at 9AM, 12PM, 3PM, 6PM IST (converted to UTC)
 UPLOAD_TIMES = os.getenv("UPLOAD_TIMES", "03:30,06:30,09:30,12:30").split(",")
 AI_TOPIC_GENERATION = os.getenv("AI_TOPIC_GENERATION", "true").lower() == "true"
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip().strip('"')
+if GROQ_API_KEY:
+    logger.info("✓ Loaded GROQ_API_KEY")
+else:
+    logger.warning("⚠️ GROQ_API_KEY not set — corrections will fall back to Gemini/OpenRouter")
 
 if not OPENROUTER_API_KEYS:
     logger.error("❌ Missing OPENROUTER_API_KEY! Set it in .env file for all AI operations (topic selection and video generation)")
@@ -161,7 +166,8 @@ class StandaloneYouTubeShortsGenerator:
         # Configure pipeline for shorts
         self.config = VideoGenerationConfig(
             openrouter_api_key=OPENROUTER_API_KEY,
-            groq_api_key=OPENROUTER_API_KEY,  # Also use OpenRouter for corrections
+            groq_api_key=GROQ_API_KEY,
+            use_groq_for_correction=bool(GROQ_API_KEY),
             aspect_ratio="9:16",  # YouTube Shorts format
             video_type="short",  # Enable friendly voice and tone
             use_quality_pipeline=True  # Enable spec-based generation for engaging HEAD/TAIL structure

@@ -93,9 +93,10 @@ class LLMClient:
     Compatible with OpenRouter, OpenAI, or similar APIs.
     """
     
-    def __init__(self, api_key: str, model: str = "anthropic/claude-3-haiku"):
+    def __init__(self, api_key: str, model: Optional[str] = None):
+        from ..model_config import OPENROUTER_FREE_MODELS
         self.api_key = api_key
-        self.model = model
+        self.model = model or OPENROUTER_FREE_MODELS[0]
         self._client = None
     
     def _get_client(self):

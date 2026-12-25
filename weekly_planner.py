@@ -199,8 +199,9 @@ def generate_weekly_plan(dry_run: bool = False) -> Optional[Dict]:
     logger.info(f"   Monday: {week_start.strftime('%Y-%m-%d')}")
     logger.info(f"   Saturday: {week_end.strftime('%Y-%m-%d')}")
 
-    # Call Gemini
-    models_to_try = ["gemini-3.6-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]
+    # Call Gemini (centralized active model roster)
+    from generator.model_config import GEMINI_MODELS
+    models_to_try = list(GEMINI_MODELS)
     plan_data = None
 
     for model_name in models_to_try:

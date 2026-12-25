@@ -199,6 +199,12 @@ class CorrectionMemory:
         if not hasattr(self, '_chroma_collections'):
             self._chroma_collections = {}
         
+        if os.getenv("ENABLE_CHROMADB", "false").lower() != "true":
+            if not getattr(self, "_chroma_disabled_logged", False):
+                logger.info("ℹ️ ChromaDB disabled (set ENABLE_CHROMADB=true to enable vector retrieval); SQLite hash cache remains active")
+                self._chroma_disabled_logged = True
+            return None
+        
         if domain in self._chroma_collections:
             return self._chroma_collections[domain]
 

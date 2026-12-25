@@ -170,6 +170,18 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(level
 logger = logging.getLogger(__name__)
 load_dotenv(override=True)
 
+try:
+    from ..model_config import GEMINI_MODELS, GROQ_CORRECTION_MODELS, OPENROUTER_FREE_MODELS
+except ImportError:
+    try:
+        from generator.model_config import GEMINI_MODELS, GROQ_CORRECTION_MODELS, OPENROUTER_FREE_MODELS
+    except ImportError:
+        import sys as _sys
+        _parent_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if _parent_dir not in _sys.path:
+            _sys.path.insert(0, _parent_dir)
+        from model_config import GEMINI_MODELS, GROQ_CORRECTION_MODELS, OPENROUTER_FREE_MODELS
+
 @dataclass
 class NarrationSegment:
     start_time: float
@@ -196,17 +208,46 @@ class EdgeTTSWrapper:
         self.retry_delay = 2  # Reduced from 3 to 2 seconds
 
     async def synthesize(self, text: str, output_path: str,
-                         rate: str = "+0%", pitch: str = "+0Hz", volume: str = "+0%"):
+                         rate: str = "+0%", pitch: str = "+0Hz", volume: str = "+0%",
+                         words_output_path: Optional[str] = None):
         import edge_tts
         import asyncio
+        import inspect
+        import json as _json
         import random
+        
+        supports_boundary = "boundary" in inspect.signature(edge_tts.Communicate.__init__).parameters
         
         for attempt in range(self.max_retries):
             try:
-                # Use the latest edge-tts API with emotion-driven prosody
-                communicate = edge_tts.Communicate(text, self.voice,
-                                                    rate=rate, pitch=pitch, volume=volume)
-                await communicate.save(output_path)
+                kwargs = {"rate": rate, "pitch": pitch, "volume": volume}
+                if supports_boundary:
+                    kwargs["boundary"] = "WordBoundary"
+                communicate = edge_tts.Communicate(text, self.voice, **kwargs)
+                
+                words = []
+                audio_bytes = bytearray()
+                async for chunk in communicate.stream():
+                    ctype = chunk.get("type")
+                    if ctype == "audio":
+                        audio_bytes.extend(chunk["data"])
+                    elif ctype == "WordBoundary":
+                        word_text = str(chunk.get("text", "")).strip()
+                        if word_text:
+                            offset_s = float(chunk.get("offset", 0)) / 10_000_000.0
+                            dur_s = float(chunk.get("duration", 0)) / 10_000_000.0
+                            words.append({
+                                "word": word_text,
+                                "start": round(offset_s, 3),
+                                "end": round(offset_s + dur_s, 3),
+                            })
+                
+                if not audio_bytes:
+                    raise RuntimeError("Edge TTS returned empty audio stream")
+                
+                Path(output_path).write_bytes(bytes(audio_bytes))
+                if words_output_path and words:
+                    Path(words_output_path).write_text(_json.dumps(words), encoding="utf-8")
                 return  # Success
             except Exception as e:
                 if attempt < self.max_retries - 1:
@@ -394,12 +435,12 @@ class VideoGenerationPipeline:
     def __init__(self, config: VideoGenerationConfig):
         self.config = config
         self.openrouter_key_manager = None
-        self.gemini_models = [ "gemini-3.8-flash", "gemini-3.7-flash","gemini-3.6-flash","gemini-3.5-flash","gemini-3.5-flash-lite","gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-2.5-pro","gemini-2.5-flash",  "gemini-2.5-flash-lite"]
+        self.gemini_models = list(GEMINI_MODELS)
         self.current_gemini_model_index = 0
         self.current_gemini_key_index = 0
         self.gemini_api_keys = []  # Loaded in _initialize_gemini_client    
         self.gemini_clients = []   # One genai.Client per key
-        self.groq_correction_models = ["llama-3.1-8b-instant"]
+        self.groq_correction_models = list(GROQ_CORRECTION_MODELS)
         self.groq_client = None
         self.tts_model = None   
         self.tts_available = False
@@ -410,8 +451,8 @@ class VideoGenerationPipeline:
         self.selected_voice = None  # Set in _setup_tts
         
         # OpenRouter model names for different pipeline stages
-        self.narration_model = "nvidia/nemotron-3-nano-30b-a3b:free"
-        self.script_model = "nvidia/nemotron-3-nano-30b-a3b:free"
+        self.narration_model = OPENROUTER_FREE_MODELS[0]
+        self.script_model = OPENROUTER_FREE_MODELS[0]
         self.output_dir = Path(config.output_dir)
         self.device = "cpu"
         self.scaled_intro_path = None  # Cache for pre-scaled intro
@@ -539,7 +580,7 @@ config.flush_cache = False         # Keep cache between renders (CRITICAL for sp
             logger.info(f"✅ OpenRouterKeyManager initialized with {self.openrouter_key_manager.get_stats()['total_keys']} key(s)")
             logger.info(f"🧠 STAGE 1 (Narration): Gemini with rotation ({', '.join(self.gemini_models)})")
             logger.info(f"🎬 STAGE 2 (Scripts): Gemini with rotation (bulk + per-segment fallback)")
-            logger.info(f"🔧 STAGE 3 (Correction): Groq (llama-3.1-8b-instant) → OpenRouter (fallback)")
+            logger.info(f"🔧 STAGE 3 (Correction): Groq ({self.groq_correction_models[0]}) → Gemini → OpenRouter ({OPENROUTER_FREE_MODELS[0]})")
 
         except Exception as e:
             logger.error(f"Failed to initialize OpenRouter: {e}")
@@ -592,10 +633,14 @@ config.flush_cache = False         # Keep cache between renders (CRITICAL for sp
                 try:
                     emotion = getattr(segment, 'emotion', 'neutral') or 'neutral'
                     prosody = self.EMOTION_PROSODY.get(emotion.lower(), self.EMOTION_PROSODY.get("neutral", {"rate": "+0%", "pitch": "+0Hz", "volume": "+0%"}))
+                    words_path = Path(temp_dir) / f"audio_segment_{i:03d}.words.json"
                     await self.tts_model.synthesize(
                         text, str(mp3_path),
-                        rate=prosody["rate"], pitch=prosody["pitch"], volume=prosody["volume"]
+                        rate=prosody["rate"], pitch=prosody["pitch"], volume=prosody["volume"],
+                        words_output_path=str(words_path),
                     )
+                    if words_path.exists():
+                        segment._words_path = str(words_path)
                     logger.info(f"✅ Edge TTS: Segment {i+1} (emotion={emotion}, rate={prosody['rate']})")
                 except Exception as edge_error:
                     # Fallback to gTTS if Edge TTS fails
@@ -1317,7 +1362,7 @@ class GeneratedAnimation{segment_number}(Scene):
         try:
             chat_completion = self.groq_client.chat.completions.create(
                 messages=[{"role": "user", "content": prompt}], 
-                model="llama-3.1-8b-instant", 
+                model=self.groq_correction_models[0], 
                 temperature=0.1, 
                 max_tokens=4096
             )
@@ -2572,10 +2617,10 @@ def render_single_video_worker(args):
                 )
             else:
                 # Fallback: use legacy Groq correction if engine not available
-                logger.info(f"🔧 STAGE 3 (legacy): Fixing with Groq llama-3.1-8b-instant")
+                logger.info(f"🔧 STAGE 3 (legacy): Fixing with Groq {GROQ_CORRECTION_MODELS[0]}")
                 script_content = _fix_script_errors_with_groq(
                     script_content, error, i, config_dict['groq_api_key'],
-                    config_dict.get('aspect_ratio', '9:16'), segment_data, model_name="llama-3.1-8b-instant"
+                    config_dict.get('aspect_ratio', '9:16'), segment_data, model_name=GROQ_CORRECTION_MODELS[0]
                 )
                 # Re-inject premium background (correction may have stripped it)
                 duration = segment_data.get('duration', 5.0)
@@ -2657,7 +2702,7 @@ def render_single_video_worker(args):
                         total_attempts += 1
                         script_content = _fix_script_errors_with_groq(
                             script_content, error, i, config_dict['groq_api_key'],
-                            config_dict.get('aspect_ratio', '9:16'), segment_data, model_name="llama-3.1-8b-instant"
+                            config_dict.get('aspect_ratio', '9:16'), segment_data, model_name=GROQ_CORRECTION_MODELS[0]
                         )
                         # Re-inject premium background after legacy correction
                         duration = segment_data.get('duration', 5.0)
@@ -2811,7 +2856,7 @@ def _regenerate_script_from_scratch_enhanced(segment_data: dict, index: int, gem
         
         # Default models for rotation
         if gemini_models is None:
-            gemini_models = ["gemini-3.6-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]
+            gemini_models = list(GEMINI_MODELS)
         
         narration = segment_data.get('narration', "Educational content")
         visuals = segment_data.get('visuals', "Simple visuals")
@@ -3325,13 +3370,8 @@ def _fix_script_errors_with_openrouter(script_content: str, error: str, index: i
     Truncates inputs to avoid token limit issues.
     IMPORTANT: Preserves truncated portion to avoid losing script content.
     """
-    # Model fallback list - try multiple models if one fails
-    model_fallback_list = [
-        "google/gemma-3-4b-it:free",
-        "meta-llama/llama-3.2-3b-instruct:free", 
-        "qwen/qwen3-4b:free",
-        "microsoft/phi-4-reasoning-plus:free",
-    ]
+    # Model fallback list - centralized OpenRouter free auto-router
+    model_fallback_list = list(OPENROUTER_FREE_MODELS)
     
     try:
         # Truncate error and script to avoid token limit issues
@@ -3460,7 +3500,7 @@ def _fix_script_errors_with_openrouter(script_content: str, error: str, index: i
         logger.warning(f"OpenRouter script correction failed: {e}")
         return script_content
 
-def _fix_script_errors_with_groq(script_content: str, error: str, index: int, groq_api_key: str, aspect_ratio: str = "9:16", segment_data: dict = None, model_name: str = "llama-3.1-8b-instant") -> str:
+def _fix_script_errors_with_groq(script_content: str, error: str, index: int, groq_api_key: str, aspect_ratio: str = "9:16", segment_data: dict = None, model_name: str = GROQ_CORRECTION_MODELS[0]) -> str:
     """
     STAGE 3: Script Correction with Groq (Structural Repair Only).
     Uses prompt registry for consistent error correction.
@@ -5671,7 +5711,7 @@ class Segment{index:03d}(Scene):
                     current_script = _fix_script_errors_with_groq(
                         current_script, error or "Render failed", index,
                         self.config.groq_api_key, self.config.aspect_ratio,
-                        segment_data, model_name="llama-3.1-8b-instant"
+                        segment_data, model_name=self.groq_correction_models[0]
                     )
                 else:
                     # OpenRouter corrections
@@ -6046,24 +6086,36 @@ class Segment{index:03d}(Scene):
             }
             worker_args.append((i, segment_data, config_dict))
         
-        # OPTION A OPTIMIZATION: Execute synchronization in parallel with asyncio.gather (faster than ProcessPoolExecutor)
-        logger.info(f"🚀 PARALLEL SYNC: Starting {len(segments)} async FFmpeg operations...")
-        
-        sync_tasks = []
         temp_dir = Path(self.config.temp_dir)
         
-        for i, segment in enumerate(segments):
-            output_path = str(temp_dir / f"segment_{i:03d}_final.mp4")
-            sync_tasks.append(
-                self.synchronize_audio_video_async(
-                    segment.video_path,
-                    segment.audio_path,
-                    output_path
+        if self.config.batch_size <= 1:
+            # Low-RAM mode (E2.Micro): sync sequentially to avoid 4 concurrent FFmpeg processes
+            logger.info(f"🚀 SEQUENTIAL SYNC (low-RAM): Processing {len(segments)} FFmpeg operations...")
+            final_clips = []
+            for i, segment in enumerate(segments):
+                output_path = str(temp_dir / f"segment_{i:03d}_final.mp4")
+                try:
+                    clip = await self.synchronize_audio_video_async(
+                        segment.video_path,
+                        segment.audio_path,
+                        output_path
+                    )
+                    final_clips.append(clip)
+                except Exception as sync_exc:
+                    final_clips.append(sync_exc)
+        else:
+            logger.info(f"🚀 PARALLEL SYNC: Starting {len(segments)} async FFmpeg operations...")
+            sync_tasks = []
+            for i, segment in enumerate(segments):
+                output_path = str(temp_dir / f"segment_{i:03d}_final.mp4")
+                sync_tasks.append(
+                    self.synchronize_audio_video_async(
+                        segment.video_path,
+                        segment.audio_path,
+                        output_path
+                    )
                 )
-            )
-        
-        # Execute ALL syncs in parallel (15-20 seconds saved on 4+ segments!)
-        final_clips = await asyncio.gather(*sync_tasks, return_exceptions=True)
+            final_clips = await asyncio.gather(*sync_tasks, return_exceptions=True)
         
         # Check for errors
         for i, result in enumerate(final_clips):
@@ -6157,10 +6209,63 @@ class Segment{index:03d}(Scene):
     # POST-PROCESSING: Karaoke Captions + SFX
     # ═══════════════════════════════════════════════════════════════
 
+    def _get_media_duration(self, media_path: str) -> Optional[float]:
+        """Return exact duration in seconds via ffprobe, or None on failure."""
+        try:
+            res = subprocess.run(
+                [
+                    "ffprobe", "-v", "error",
+                    "-show_entries", "format=duration",
+                    "-of", "default=noprint_wrappers=1:nokey=1",
+                    str(media_path),
+                ],
+                capture_output=True, text=True, timeout=15, check=True,
+            )
+            return float(res.stdout.strip())
+        except Exception:
+            return None
+
+    def _load_tts_word_timestamps(self, segments, temp_dir: Path) -> list:
+        """
+        Build full-video word timestamps from Edge TTS WordBoundary sidecar files
+        (zero ML RAM, exact timing, preserves technical terms).
+        Returns empty list if any segment is missing word timing data.
+        """
+        import json as _json
+
+        all_words = []
+        offset = 0.0
+
+        for i, seg in enumerate(segments):
+            words_path_str = getattr(seg, "_words_path", None)
+            words_path = Path(words_path_str) if words_path_str else (temp_dir / f"audio_segment_{i:03d}.words.json")
+            if not words_path.exists():
+                return []
+            try:
+                seg_words = _json.loads(words_path.read_text(encoding="utf-8"))
+            except Exception:
+                return []
+            if not seg_words:
+                return []
+
+            for w in seg_words:
+                all_words.append({
+                    "word": w["word"],
+                    "start": round(offset + float(w["start"]), 3),
+                    "end": round(offset + float(w["end"]), 3),
+                })
+
+            final_clip = temp_dir / f"segment_{i:03d}_final.mp4"
+            clip_dur = self._get_media_duration(str(final_clip)) if final_clip.exists() else None
+            offset += clip_dur if clip_dur is not None else float(getattr(seg, "duration", 0.0))
+
+        return all_words
+
     def _post_process_captions_and_sfx(self, video_path: str, segments, temp_dir) -> str:
         """
         Final post-processing pass:
-        1. Transcribe audio with faster-whisper → word timestamps
+        1. Load word timestamps from Edge TTS WordBoundary sidecars (0 MB RAM)
+           or fall back to faster-whisper only if ENABLE_WHISPER_CAPTIONS=true
         2. Generate karaoke-style ASS subtitles
         3. Collect SFX cues from segments, match to word timestamps
         4. One FFmpeg pass: burn captions + mix SFX
@@ -6173,14 +6278,24 @@ class Segment{index:03d}(Scene):
         
         temp_dir_path = Path(temp_dir) if not isinstance(temp_dir, Path) else temp_dir
         
-        # Step 1: Extract audio and transcribe
+        # Step 1: Prefer zero-RAM Edge TTS word boundaries; Whisper is opt-in fallback
         try:
-            words = self._transcribe_for_captions(video_path, temp_dir_path)
+            words = self._load_tts_word_timestamps(segments, temp_dir_path)
+            if words:
+                logger.info(f"🎤 Loaded {len(words)} word timestamps from Edge TTS (Whisper skipped, 0 MB ML RAM)")
+            elif os.getenv("ENABLE_WHISPER_CAPTIONS", "false").lower() == "true":
+                words = self._transcribe_for_captions(video_path, temp_dir_path)
+            else:
+                logger.warning(
+                    "⚠️ No Edge TTS word timestamps found and ENABLE_WHISPER_CAPTIONS!=true — "
+                    "skipping captions/SFX to stay within E2.Micro RAM limits"
+                )
+                return video_path
             if not words:
-                logger.warning("⚠️ No words transcribed, skipping captions")
+                logger.warning("⚠️ No words available, skipping captions")
                 return video_path
         except Exception as e:
-            logger.warning(f"⚠️ Transcription failed: {e}")
+            logger.warning(f"⚠️ Caption timing extraction failed: {e}")
             return video_path
         
         # Step 2: Generate karaoke ASS subtitles
@@ -6437,7 +6552,7 @@ async def main_optimized():
         openrouter_api_key=openrouter_key,
         batch_size=5,  # Larger batches for efficiency
         max_correction_attempts=3,  # Fewer attempts for speed
-        aspect_ratio="9:16",
+        aspect_ratio="16:9",
         use_quality_pipeline=True  
     )
     
@@ -6451,7 +6566,7 @@ async def main_optimized():
         # Using the chunked method for better memory management
         result = await pipeline.generate_video_full_parallel(
             #topic="How to build a perfect website using Vibe Coding?", 
-            topic="Git and Github", 
+            topic="Explain the Types of Cloud computing services with examples (IaaS, PaaS, SaaS) and their advantages and disadvantages.", 
             duration=60,   
         )
 

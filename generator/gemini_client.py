@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from google import genai
 from google.genai import types
+from .model_config import GEMINI_MODELS
 
 logger = logging.getLogger(__name__)
 
@@ -121,7 +122,7 @@ class GeminiRateLimitedClient:
         self,
         api_keys: Optional[List[str]] = None,
         requests_per_minute: int = 20,
-        model_name: str = "gemini-2.5-flash",
+        model_name: str = GEMINI_MODELS[0],
         max_retries: int = 3,
         base_retry_delay: float = 2.0
     ):

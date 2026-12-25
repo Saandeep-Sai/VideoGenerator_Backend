@@ -266,7 +266,8 @@ def route_to_model(
         Best model name for this scene's complexity.
     """
     if not available_models:
-        return "gemini-2.5-flash"  # Fallback
+        from ..model_config import GEMINI_MODELS
+        return GEMINI_MODELS[0]  # Fallback
     
     # Find the best model that can handle this complexity
     target_complexity = score.total

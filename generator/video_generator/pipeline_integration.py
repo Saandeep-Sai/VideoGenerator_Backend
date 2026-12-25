@@ -195,12 +195,15 @@ class GeminiClientAdapter:
         raise RuntimeError(f"All {max_attempts} attempts failed. Last error: {last_error}")
 
 
+from ..model_config import OPENROUTER_FREE_MODELS
+
+
 class OpenRouterAdapter:
     """
     Adapts OpenRouter key manager to work with SceneSpecGenerator.
     """
     
-    def __init__(self, openrouter_key_manager, model: str = "anthropic/claude-3-sonnet"):
+    def __init__(self, openrouter_key_manager, model: str = OPENROUTER_FREE_MODELS[0]):
         self.key_manager = openrouter_key_manager
         self.model = model
     

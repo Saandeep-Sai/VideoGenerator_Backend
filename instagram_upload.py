@@ -34,8 +34,8 @@ load_dotenv(override=True)
 logger = logging.getLogger(__name__)
 
 # Graph API version
-GRAPH_API_VERSION = "v25.0"
-GRAPH_API_BASE = f"https://graph.instagram.com/{GRAPH_API_VERSION}"
+GRAPH_API_VERSION = "v26.0"
+GRAPH_API_BASE = f"https://graph.facebook.com/{GRAPH_API_VERSION}"
 
 
 class InstagramGraphUploader:

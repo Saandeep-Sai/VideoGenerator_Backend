@@ -1,152 +1,304 @@
 """
-Ollama Cloud Correction Client
-================================
+Free Multi-Provider Correction Client
+=====================================
 
-Provider-agnostic client for Ollama Cloud models.
-Primary: qwen3.5:397b-cloud (deterministic correction)
-Secondary: gemma4:31b-cloud (fallback reasoning)
+Replaces Ollama Cloud (which moved to pay-as-you-go) while keeping the
+`OllamaCorrectionClient` class name and interface intact so existing callers
+(ManimCorrectionEngine, worker processes) require zero structural changes.
 
-Uses the `ollama` Python library with Ollama Cloud endpoint.
+Fallback chain:
+  - primary:   Groq active free models (fast code repair)
+  - secondary: Gemini rotation across all GEMINI_API_KEY* keys
+               -> OpenRouter `openrouter/free` across all OPENROUTER_API_KEY* keys
 """
 
+import logging
 import os
 import time
-import logging
-from typing import Optional
+from typing import List, Optional
+
+try:
+    from ..model_config import (
+        GEMINI_MODELS,
+        GROQ_CORRECTION_MODELS,
+        OPENROUTER_FREE_MODELS,
+        load_env_keys,
+    )
+except ImportError:
+    try:
+        from generator.model_config import (
+            GEMINI_MODELS,
+            GROQ_CORRECTION_MODELS,
+            OPENROUTER_FREE_MODELS,
+            load_env_keys,
+        )
+    except ImportError:
+        import sys
+        _parent_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if _parent_dir not in sys.path:
+            sys.path.insert(0, _parent_dir)
+        from model_config import (
+            GEMINI_MODELS,
+            GROQ_CORRECTION_MODELS,
+            OPENROUTER_FREE_MODELS,
+            load_env_keys,
+        )
 
 logger = logging.getLogger(__name__)
 
 
 class OllamaCorrectionClient:
     """
-    Ollama Cloud client with primary/secondary model failover.
-    
-    Qwen 3.5 handles: traceback repair, API fixes, minimal-diff patches.
-    Gemma 4 handles: semantic reconstruction, difficult scene repair.
+    Drop-in free-tier correction client replacing Ollama Cloud.
+
+    Tier mapping kept compatible with ManimCorrectionEngine:
+      - "primary"   -> Groq (active models, with auto-discovery on deprecation)
+      - "secondary" -> Gemini (all keys/models) -> OpenRouter (openrouter/free)
     """
 
     MODELS = {
-        "primary": "qwen3-coder-next:cloud",       # Confirmed working on free tier
-        "secondary": "gemma4:31b-cloud",       # Smaller Qwen variant (free)
+        "primary": f"groq:{GROQ_CORRECTION_MODELS[0]}",
+        "secondary": f"gemini:{GEMINI_MODELS[0]}",
     }
 
     def __init__(self, api_key: Optional[str] = None):
-        self.api_key = api_key or os.getenv("OLLAMA_API_KEY")
-        self._client = None
+        # Accept optional arg for backward compatibility; load real provider keys from env.
+        self.groq_api_key = os.getenv("GROQ_API_KEY", "").strip().strip('"')
+        self.gemini_api_keys: List[str] = load_env_keys("GEMINI_API_KEY")
+        self.openrouter_api_keys: List[str] = load_env_keys("OPENROUTER_API_KEY")
 
-        if not self.api_key:
-            logger.warning("⚠️ OLLAMA_API_KEY not set — correction client disabled")
+        self._groq_client = None
+        self._groq_models_cache: Optional[List[str]] = None
+        self._gemini_clients = None
+        self._openrouter_clients = None
 
-    def _get_client(self):
-        """Lazy-initialize the Ollama client."""
-        if self._client is not None:
-            return self._client
+        providers = []
+        if self.groq_api_key:
+            providers.append("Groq")
+        if self.gemini_api_keys:
+            providers.append(f"Gemini({len(self.gemini_api_keys)} keys)")
+        if self.openrouter_api_keys:
+            providers.append(f"OpenRouter({len(self.openrouter_api_keys)} keys)")
 
-        if not self.api_key:
-            raise RuntimeError("OLLAMA_API_KEY not set")
+        if providers:
+            logger.info(f"✅ Free CorrectionClient initialized: {' → '.join(providers)}")
+        else:
+            logger.warning(
+                "⚠️ No GROQ_API_KEY, GEMINI_API_KEY, or OPENROUTER_API_KEY set — "
+                "LLM correction disabled"
+            )
 
+    @property
+    def is_available(self) -> bool:
+        """True if at least one free correction provider key is configured."""
+        return bool(self.groq_api_key or self.gemini_api_keys or self.openrouter_api_keys)
+
+    def _get_groq_client(self):
+        if not self.groq_api_key:
+            return None
+        if self._groq_client is None:
+            from groq import Groq
+            self._groq_client = Groq(api_key=self.groq_api_key)
+        return self._groq_client
+
+    def _discover_groq_models(self, client) -> List[str]:
+        """Fallback discovery if configured Groq models are deprecated/missing."""
+        if self._groq_models_cache is not None:
+            return self._groq_models_cache
         try:
-            from ollama import Client
-            # Set the API key in environment for the client
-            os.environ["OLLAMA_API_KEY"] = self.api_key
-            self._client = Client(host="https://ollama.com")
-            logger.info("✅ Ollama Cloud client initialized")
-            return self._client
-        except ImportError:
-            raise RuntimeError("ollama package not installed. Run: pip install ollama")
+            resp = client.models.list()
+            skip = ("whisper", "tts", "guard", "embed", "playai", "distil-whisper")
+            candidates = [
+                m.id for m in resp.data
+                if not any(tag in m.id.lower() for tag in skip)
+            ]
+            # Prefer gpt-oss / llama / qwen text models first
+            preferred = [
+                m for m in candidates
+                if any(p in m.id.lower() for p in ("gpt-oss", "qwen", "llama"))
+            ]
+            self._groq_models_cache = (preferred + [m for m in candidates if m not in preferred])[:5]
+            logger.info(f"🔎 Discovered active Groq models: {self._groq_models_cache}")
+        except Exception as e:
+            logger.warning(f"⚠️ Groq model discovery failed: {e}")
+            self._groq_models_cache = []
+        return self._groq_models_cache
+
+    def _try_groq(self, prompt: str, temperature: float) -> Optional[str]:
+        if not self.groq_api_key:
+            return None
+        try:
+            client = self._get_groq_client()
+        except Exception as e:
+            logger.warning(f"⚠️ Groq init failed: {e}")
+            return None
+
+        tried = set()
+        models_to_try = list(GROQ_CORRECTION_MODELS)
+        discovered = False
+
+        idx = 0
+        while idx < len(models_to_try):
+            model_name = models_to_try[idx]
+            idx += 1
+            if model_name in tried:
+                continue
+            tried.add(model_name)
+
+            try:
+                resp = client.chat.completions.create(
+                    model=model_name,
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=temperature,
+                    max_tokens=4096,
+                )
+                content = (resp.choices[0].message.content or "").strip()
+                if content:
+                    self.MODELS["primary"] = f"groq:{model_name}"
+                    logger.info(f"✅ Groq {model_name} correction: {len(content)} chars")
+                    return content
+                logger.warning(f"⚠️ Groq {model_name} returned empty response")
+            except Exception as e:
+                err = str(e).lower()
+                logger.warning(f"⚠️ Groq {model_name} failed: {str(e)[:140]}")
+                # If hardcoded model was deprecated/removed, query live models once.
+                if not discovered and any(
+                    k in err for k in ("decommissioned", "not found", "does not exist", "404")
+                ):
+                    discovered = True
+                    for extra in self._discover_groq_models(client):
+                        if extra not in tried:
+                            models_to_try.append(extra)
+                continue
+
+        return None
+
+    def _try_gemini(self, prompt: str, temperature: float) -> Optional[str]:
+        if not self.gemini_api_keys:
+            return None
+        if self._gemini_clients is None:
+            try:
+                from google import genai
+                self._gemini_clients = [genai.Client(api_key=k) for k in self.gemini_api_keys]
+            except Exception as e:
+                logger.warning(f"⚠️ Gemini init failed: {e}")
+                self._gemini_clients = []
+
+        if not self._gemini_clients:
+            return None
+
+        from google.genai import types
+
+        for model_name in GEMINI_MODELS:
+            for key_idx, client in enumerate(self._gemini_clients):
+                try:
+                    resp = client.models.generate_content(
+                        model=model_name,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(
+                            temperature=temperature,
+                            max_output_tokens=4096,
+                        ),
+                    )
+                    content = (resp.text or "").strip()
+                    if content:
+                        self.MODELS["secondary"] = f"gemini:{model_name}"
+                        logger.info(
+                            f"✅ Gemini {model_name} (key {key_idx + 1}) correction: {len(content)} chars"
+                        )
+                        return content
+                except Exception as e:
+                    err = str(e).lower()
+                    logger.warning(
+                        f"⚠️ Gemini {model_name} (key {key_idx + 1}/{len(self._gemini_clients)}) "
+                        f"failed: {str(e)[:120]}"
+                    )
+                    # Model missing/deprecated -> skip remaining keys for this model.
+                    if any(k in err for k in ("not found", "404", "deprecated", "not supported")):
+                        break
+                    continue
+
+        return None
+
+    def _try_openrouter(self, prompt: str, temperature: float) -> Optional[str]:
+        if not self.openrouter_api_keys:
+            return None
+        if self._openrouter_clients is None:
+            try:
+                from openai import OpenAI
+                self._openrouter_clients = [
+                    OpenAI(api_key=k, base_url="https://openrouter.ai/api/v1")
+                    for k in self.openrouter_api_keys
+                ]
+            except Exception as e:
+                logger.warning(f"⚠️ OpenRouter init failed: {e}")
+                self._openrouter_clients = []
+
+        if not self._openrouter_clients:
+            return None
+
+        for model_name in OPENROUTER_FREE_MODELS:
+            for key_idx, client in enumerate(self._openrouter_clients):
+                try:
+                    resp = client.chat.completions.create(
+                        model=model_name,
+                        messages=[{"role": "user", "content": prompt}],
+                        temperature=temperature,
+                        max_tokens=4096,
+                    )
+                    content = (resp.choices[0].message.content or "").strip()
+                    if content:
+                        self.MODELS["secondary"] = f"openrouter:{model_name}"
+                        logger.info(
+                            f"✅ OpenRouter {model_name} (key {key_idx + 1}) correction: {len(content)} chars"
+                        )
+                        return content
+                except Exception as e:
+                    logger.warning(
+                        f"⚠️ OpenRouter {model_name} (key {key_idx + 1}/{len(self._openrouter_clients)}) "
+                        f"failed: {str(e)[:120]}"
+                    )
+                    if "429" in str(e) or "rate" in str(e).lower():
+                        time.sleep(1)
+                    continue
+
+        return None
 
     def correct(
         self,
         prompt: str,
         model: str = "primary",
         temperature: float = 0.1,
-        max_retries: int = 2,
+        max_retries: int = 1,
     ) -> Optional[str]:
         """
-        Send a correction prompt to an Ollama Cloud model.
-        
+        Send a correction prompt through the free provider chain.
+
         Args:
             prompt: The correction prompt.
-            model: "primary" (qwen3.5) or "secondary" (gemma4).
-            temperature: Low for deterministic corrections.
-            max_retries: Retry count on transient failures.
-            
-        Returns:
-            Corrected code string, or None on failure.
+            model: "primary" (Groq -> skip to secondary only via caller) or
+                   "secondary" (Gemini -> OpenRouter free).
+            temperature: Low for deterministic code repair.
+            max_retries: Kept for backward compatibility.
         """
-        model_name = self.MODELS.get(model, model)
-        client = self._get_client()
+        if model == "primary":
+            result = self._try_groq(prompt, temperature)
+            if result:
+                return result
+            return None
 
-        for attempt in range(max_retries + 1):
-            try:
-                response = client.chat(
-                    model=model_name,
-                    messages=[{"role": "user", "content": prompt}],
-                    options={"temperature": temperature},
-                )
+        # secondary: Gemini across all keys/models, then OpenRouter free router
+        result = self._try_gemini(prompt, temperature)
+        if result:
+            return result
 
-                content = response.message.content
-                if not content or not content.strip():
-                    logger.warning(
-                        f"⚠️ {model_name} returned empty response "
-                        f"(attempt {attempt + 1}/{max_retries + 1})"
-                    )
-                    if attempt < max_retries:
-                        time.sleep(2)
-                        continue
-                    return None
-
-                logger.info(
-                    f"✅ {model_name} correction: {len(content)} chars"
-                )
-                return content.strip()
-
-            except Exception as e:
-                error_str = str(e).lower()
-                is_transient = (
-                    "timeout" in error_str
-                    or "503" in error_str
-                    or "429" in error_str
-                    or "rate" in error_str
-                    or "unavailable" in error_str
-                    or "connection" in error_str
-                )
-
-                if is_transient and attempt < max_retries:
-                    delay = 3 * (attempt + 1)
-                    logger.warning(
-                        f"⚠️ {model_name} transient error: {str(e)[:100]}. "
-                        f"Retrying in {delay}s..."
-                    )
-                    time.sleep(delay)
-                    continue
-                else:
-                    logger.error(f"❌ {model_name} failed: {e}")
-                    return None
-
-        return None
+        logger.info("🔄 Gemini correction failed, falling back to OpenRouter free router...")
+        return self._try_openrouter(prompt, temperature)
 
     def correct_with_fallback(self, prompt: str) -> Optional[str]:
-        """
-        Try primary (Qwen 3.5), fall back to secondary (Gemma 4).
-        
-        Returns corrected code or None if both fail.
-        """
-        # Try primary
+        """Try Groq first, then Gemini, then OpenRouter free."""
         result = self.correct(prompt, model="primary")
         if result:
             return result
-
-        # Fallback to secondary
-        logger.info("🔄 Primary (Qwen) failed, falling back to Gemma 4...")
-        result = self.correct(prompt, model="secondary")
-        if result:
-            return result
-
-        logger.error("❌ Both Qwen and Gemma failed for correction")
-        return None
-
-    @property
-    def is_available(self) -> bool:
-        """Check if the client has an API key configured."""
-        return bool(self.api_key)
+        logger.info("🔄 Primary (Groq) failed, falling back to Gemini/OpenRouter...")
+        return self.correct(prompt, model="secondary")

@@ -25,7 +25,8 @@ class DynamicContentGenerator:
             history_file: Path to topic history JSON file
         """
         self.history_file = Path(history_file)
-        self.gemini_models = ["gemini-3.6-flash", "gemini-3-flash-preview", "gemini-2.5-flash", "gemini-3.5-flash-lite"]
+        from generator.model_config import GEMINI_MODELS
+        self.gemini_models = list(GEMINI_MODELS)
         self.current_model_index = 0
         self.current_key_index = 0
         
