@@ -188,6 +188,7 @@ class OllamaCorrectionClient:
             return None
 
         from google.genai import types
+        timeout_ms = int(os.getenv("GEMINI_TIMEOUT_MS", "90000"))
 
         for model_name in GEMINI_MODELS:
             for key_idx, client in enumerate(self._gemini_clients):
@@ -198,6 +199,7 @@ class OllamaCorrectionClient:
                         config=types.GenerateContentConfig(
                             temperature=temperature,
                             max_output_tokens=4096,
+                            http_options=types.HttpOptions(timeout=timeout_ms),
                         ),
                     )
                     content = (resp.text or "").strip()
@@ -213,8 +215,12 @@ class OllamaCorrectionClient:
                         f"⚠️ Gemini {model_name} (key {key_idx + 1}/{len(self._gemini_clients)}) "
                         f"failed: {str(e)[:120]}"
                     )
-                    # Model missing/deprecated -> skip remaining keys for this model.
-                    if any(k in err for k in ("not found", "404", "deprecated", "not supported")):
+                    # Model-wide error (503/timeout/404) -> skip remaining keys for this model.
+                    if any(k in err for k in (
+                        "not found", "404", "deprecated", "not supported",
+                        "503", "504", "unavailable", "high demand", "overloaded",
+                        "timeout", "timed out", "deadline",
+                    )):
                         break
                     continue
 

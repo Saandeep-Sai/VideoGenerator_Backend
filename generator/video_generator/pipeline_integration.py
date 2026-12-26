@@ -104,8 +104,10 @@ class GeminiClientAdapter:
     def generate(self, prompt: str, temperature: float = 0.7) -> str:
         """Generate response with key-first-then-model rotation."""
         from google.genai import types
+        import os
         import time
         
+        timeout_ms = int(os.getenv("GEMINI_TIMEOUT_MS", "90000"))
         max_attempts = len(self.gemini_models) * max(len(self._clients), 1) * 2
         last_error = None
         
@@ -118,6 +120,7 @@ class GeminiClientAdapter:
                     config = types.GenerateContentConfig(
                         temperature=temperature,
                         max_output_tokens=32768,
+                        http_options=types.HttpOptions(timeout=timeout_ms),
                     )
                 except (TypeError, AttributeError):
                     config = types.GenerateContentConfig(
@@ -150,16 +153,25 @@ class GeminiClientAdapter:
                 last_error = e
                 error_str = str(e).lower()
                 
-                is_retryable = (
+                is_model_wide_error = (
                     "503" in error_str or
+                    "504" in error_str or
                     "unavailable" in error_str or
+                    "overloaded" in error_str or
+                    "capacity" in error_str or
+                    "high demand" in error_str or
+                    "timeout" in error_str or
+                    "timed out" in error_str or
+                    "deadline" in error_str or
+                    "404" in error_str or
+                    "not found" in error_str or
+                    "deprecated" in error_str
+                )
+                is_retryable = is_model_wide_error or (
                     "quota" in error_str or
                     "429" in error_str or
-                    "overloaded" in error_str or
                     "resource" in error_str or
-                    "rate limit" in error_str or
-                    "capacity" in error_str or
-                    "high demand" in error_str
+                    "rate limit" in error_str
                 )
                 
                 if is_retryable:
@@ -169,21 +181,24 @@ class GeminiClientAdapter:
                         f"failed ({str(e)[:100]})"
                     )
                     
-                    # Try next KEY with same model
-                    next_key = self.current_key_index + 1
-                    if next_key < len(self._clients):
-                        self.current_key_index = next_key
-                        logger.info(f"🔑 Trying next key for same model ({model_name})...")
-                        time.sleep(2)
-                        continue
+                    # Rotate keys only for per-key quota/rate errors; on model-wide
+                    # 503/timeout/404 errors jump straight to the next model.
+                    if not is_model_wide_error:
+                        next_key = self.current_key_index + 1
+                        if next_key < len(self._clients):
+                            self.current_key_index = next_key
+                            logger.info(f"🔑 Trying next key for same model ({model_name})...")
+                            time.sleep(2)
+                            continue
                     
-                    # All keys exhausted → try next MODEL, reset keys
+                    # All keys exhausted (or model-wide error) → try next MODEL, reset keys
                     next_model = self.current_model_index + 1
                     if next_model < len(self.gemini_models):
                         self.current_model_index = next_model
                         self.current_key_index = 0
                         new_model = self.gemini_models[next_model]
-                        logger.info(f"🔄 All keys exhausted for {model_name}, advancing to {new_model}...")
+                        reason = "model-wide error" if is_model_wide_error else "all keys exhausted"
+                        logger.info(f"🔄 {model_name} ({reason}), advancing to {new_model}...")
                         time.sleep(2)
                         continue
                     
