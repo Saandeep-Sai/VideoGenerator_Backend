@@ -1,0 +1,79 @@
+{
+  "last_updated": "2026-12-26T23:50:37.049304+00:00",
+  "total_videos": 500,
+  "channel_avg_views": 159.2,
+  "win_count": 149,
+  "loss_count": 351,
+  "winners": [
+    {
+      "title": "Vector Databases in 60 Seconds! #Shorts",
+      "views": 1554,
+      "retention": 73.8,
+      "likes": 31,
+      "cluster": "database"
+    },
+    {
+      "title": "This is Why EVERY Senior Dev is Moving to ! \ud83d\ude80 #Shorts",
+      "views": 1228,
+      "retention": 45.0,
+      "likes": 43,
+      "cluster": "general"
+    },
+    {
+      "title": "Wait, THIS is How Your Mobile UI Works?! \ud83d\udcf1\ud83e\udd2f #Shorts",
+      "views": 1168,
+      "retention": 33.8,
+      "likes": 7,
+      "cluster": "general"
+    },
+    {
+      "title": "Modern Devs' Secret Weapon: Feature Flags EXPLAINED! #Shorts",
+      "views": 1098,
+      "retention": 35.9,
+      "likes": 8,
+      "cluster": "devops"
+    },
+    {
+      "title": "Redis Caching Strategies Part 4: Stop Cache Stampedes! \ud83d\uded1 #Shorts",
+      "views": 1064,
+      "retention": 0.0,
+      "likes": 7,
+      "cluster": "general"
+    },
+    {
+      "title": "Your Mobile UI Code Just Got 10x Simpler?! Here's Why! \ud83d\ude80 #Shorts",
+      "views": 1018,
+      "retention": 24.8,
+      "likes": 10,
+      "cluster": "mobile"
+    },
+    {
+      "title": "Forget SQL? Meet Your New Data BFF! \ud83e\udd29 #Shorts",
+      "views": 964,
+      "retention": 39.1,
+      "likes": 17,
+      "cluster": "database"
+    },
+    {
+      "title": "Wait, are Microservices OUT? Meet Macro! \ud83e\udd2f #Shorts",
+      "views": 926,
+      "retention": 51.0,
+      "likes": 18,
+      "cluster": "general"
+    },
+    {
+      "title": "Wait, Serverless Cold Starts Are A TRAP?! \ud83e\udd2f #Shorts",
+      "views": 924,
+      "retention": 33.5,
+      "likes": 12,
+      "cluster": "devops"
+    },
+    {
+      "title": "Signals for Reactive UI in 60 Seconds! #Shorts #Programming #LearnToCode",
+      "views": 918,
+      "retention": 34.5,
+      "likes": 8,
+      "cluster": "javascript"
+    }
+  ]
+}
