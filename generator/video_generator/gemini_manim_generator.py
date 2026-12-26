@@ -41,7 +41,7 @@ ASPECT_RATIO_CONFIGS = {
     },
     "9:16": {
         "frame_width": 9, "frame_height": 16,
-        "pixel_width": 1080, "pixel_height": 1920,
+        "pixel_width": 720, "pixel_height": 1280,
         "safe_x": 3.8, "safe_y": 6.5,  # Tighter horizontal, generous vertical
         "layout_hint": "vertical",
     },

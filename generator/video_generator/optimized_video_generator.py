@@ -502,8 +502,8 @@ class VideoGenerationPipeline:
             "9:16": {
                 "frame_width": 9,
                 "frame_height": 16,
-                "pixel_width": 1080,
-                "pixel_height": 1920
+                "pixel_width": 720,
+                "pixel_height": 1280
             },
             "1:1": {
                 "frame_width": 1,
@@ -2876,7 +2876,7 @@ def _regenerate_script_from_scratch_enhanced(segment_data: dict, index: int, gem
         # Generate aspect ratio config
         aspect_ratio_configs = {
             "16:9": {"frame_width": 16, "frame_height": 9, "pixel_width": 1920, "pixel_height": 1080, "safe_x": 7.0, "safe_y": 3.5},
-            "9:16": {"frame_width": 9, "frame_height": 16, "pixel_width": 1080, "pixel_height": 1920, "safe_x": 3.8, "safe_y": 6.5},
+            "9:16": {"frame_width": 9, "frame_height": 16, "pixel_width": 720, "pixel_height": 1280, "safe_x": 3.8, "safe_y": 6.5},
             "1:1": {"frame_width": 1, "frame_height": 1, "pixel_width": 1080, "pixel_height": 1080, "safe_x": 4.0, "safe_y": 4.0},
             "4:3": {"frame_width": 4, "frame_height": 3, "pixel_width": 1440, "pixel_height": 1080, "safe_x": 5.5, "safe_y": 4.0},
             "21:9": {"frame_width": 21, "frame_height": 9, "pixel_width": 2560, "pixel_height": 1080, "safe_x": 9.5, "safe_y": 3.5}
@@ -3215,7 +3215,7 @@ def _generate_absolute_fallback_script(segment_data: dict, index: int, duration:
     # Generate aspect ratio config
     aspect_ratio_configs = {
         "16:9": {"frame_width": 16, "frame_height": 9, "pixel_width": 1920, "pixel_height": 1080, "text_width": 0.85, "font_size": 32, "y_pos": 0.5},
-        "9:16": {"frame_width": 9, "frame_height": 16, "pixel_width": 1080, "pixel_height": 1920, "text_width": 0.65, "font_size": 24, "y_pos": 2},
+        "9:16": {"frame_width": 9, "frame_height": 16, "pixel_width": 720, "pixel_height": 1280, "text_width": 0.65, "font_size": 24, "y_pos": 2},
         "1:1": {"frame_width": 1, "frame_height": 1, "pixel_width": 1080, "pixel_height": 1080, "text_width": 0.75, "font_size": 30, "y_pos": 0.5},
         "4:3": {"frame_width": 4, "frame_height": 3, "pixel_width": 1440, "pixel_height": 1080, "text_width": 0.80, "font_size": 32, "y_pos": 0.5},
         "21:9": {"frame_width": 21, "frame_height": 9, "pixel_width": 2560, "pixel_height": 1080, "text_width": 0.90, "font_size": 32, "y_pos": 0.5}
@@ -3267,7 +3267,7 @@ def _generate_minimal_fallback_script(segment_data: dict, index: int, duration: 
     """
     aspect_ratio_configs = {
         "16:9": {"frame_width": 16, "frame_height": 9, "pixel_width": 1920, "pixel_height": 1080},
-        "9:16": {"frame_width": 9, "frame_height": 16, "pixel_width": 1080, "pixel_height": 1920},
+        "9:16": {"frame_width": 9, "frame_height": 16, "pixel_width": 720, "pixel_height": 1280},
         "1:1": {"frame_width": 1, "frame_height": 1, "pixel_width": 1080, "pixel_height": 1080},
         "4:3": {"frame_width": 4, "frame_height": 3, "pixel_width": 1440, "pixel_height": 1080},
         "21:9": {"frame_width": 21, "frame_height": 9, "pixel_width": 2560, "pixel_height": 1080}
@@ -3309,7 +3309,7 @@ def _generate_bare_bones_fallback_script(index: int, duration: float, aspect_rat
     """
     aspect_ratio_configs = {
         "16:9": {"frame_width": 16, "frame_height": 9, "pixel_width": 1920, "pixel_height": 1080},
-        "9:16": {"frame_width": 9, "frame_height": 16, "pixel_width": 1080, "pixel_height": 1920},
+        "9:16": {"frame_width": 9, "frame_height": 16, "pixel_width": 720, "pixel_height": 1280},
         "1:1": {"frame_width": 1, "frame_height": 1, "pixel_width": 1080, "pixel_height": 1080},
         "4:3": {"frame_width": 4, "frame_height": 3, "pixel_width": 1440, "pixel_height": 1080},
         "21:9": {"frame_width": 21, "frame_height": 9, "pixel_width": 2560, "pixel_height": 1080}
@@ -5839,7 +5839,7 @@ class Segment{index:03d}(Scene):
         """Create a simple black video using FFmpeg as absolute last resort."""
         # Use aspect-ratio-aware resolution (9:16 for Shorts, 16:9 for landscape)
         if self.config.aspect_ratio == "9:16":
-            resolution = "1080x1920"
+            resolution = "720x1280"
         elif self.config.aspect_ratio == "1:1":
             resolution = "1080x1080"
         else:

@@ -562,9 +562,9 @@ Thanks to Code Tapasya for making coding fun!
             logger.info(f"📝 Scheduled job created in 'scheduled-videos' collection: {job_id}")
             logger.info(f"🔒 This job won't be picked up by workers (different collection)")
             
-            # Step 1: Generate video locally (with timeout - max 20 minutes)
+            # Step 1: Generate video locally (with timeout - max 45 minutes)
             logger.info("🎬 Step 1: Generating video locally...")
-            logger.info("⚠️ NOTE: This may take 10-20 minutes on E2.Micro (1 vCPU)")
+            logger.info("⚠️ NOTE: This may take 8-20 minutes on E2.Micro (1 vCPU, 720x1280)")
             logger.info("🔄 Generating narration → scripts → rendering → final assembly...")
             
             # Pass series context to the pipeline if from weekly plan
@@ -576,10 +576,10 @@ Thanks to Code Tapasya for making coding fun!
             try:
                 video_path = await asyncio.wait_for(
                     self.generate_video(topic, duration),
-                    timeout=1200  # 20 minutes timeout
+                    timeout=2700  # 45 minutes timeout
                 )
             except asyncio.TimeoutError:
-                logger.error("❌ Video generation timed out (>20 minutes). E2.Micro may be too slow.")
+                logger.error("❌ Video generation timed out (>45 minutes). E2.Micro may be too slow.")
                 logger.error("💡 Consider upgrading instance type or reducing video duration")
                 raise RuntimeError("Video generation timeout")
             if not video_path:

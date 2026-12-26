@@ -660,8 +660,8 @@ class {class_name}(Scene):
 ASPECT_RATIO_CONFIGS = {
     "9:16": '''config.frame_width = 9
 config.frame_height = 16
-config.pixel_width = 1080
-config.pixel_height = 1920''',
+config.pixel_width = 720
+config.pixel_height = 1280''',
     
     "16:9": '''config.frame_width = 16
 config.frame_height = 9
