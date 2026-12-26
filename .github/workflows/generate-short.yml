@@ -2,6 +2,12 @@ name: Generate & Upload Short/Reel
 
 on:
   workflow_dispatch:
+    inputs:
+      force_topic:
+        description: 'Optional topic override (bypasses Sunday/weekly plan check for manual tests)'
+        required: false
+        type: string
+        default: ''
   schedule:
     # Mon-Sat: 9:00 AM, 12:00 PM, 3:00 PM, 6:00 PM IST (03:30, 06:30, 09:30, 12:30 UTC)
     - cron: '30 3,6,9,12 * * 1-6'
@@ -134,6 +140,8 @@ jobs:
         run: bash scripts/gha_state.sh pull
 
       - name: Generate and upload Short + Reel
+        env:
+          FORCE_TOPIC: ${{ inputs.force_topic || '' }}
         run: python3 youtube_shorts_scheduler_standalone.py --once
 
       - name: Persist updated state to 'state' branch

@@ -528,15 +528,22 @@ Thanks to Code Tapasya for making coding fun!
             logger.info("🎯 Starting YouTube Short generation & upload")
             logger.info("=" * 70)
             
-            # Get next topic
-            topic = self.get_next_topic()
-            if topic is None:
-                logger.info("✅ No pending videos — all slots done for today!")
-                return True, None  # Success, but nothing to do
+            # Allow manual override (e.g. GitHub Actions workflow_dispatch test on Sunday)
+            force_topic = os.getenv("FORCE_TOPIC", "").strip()
+            if force_topic:
+                topic = force_topic
+                self._current_planned_video = None
+                planned = None
+                logger.info(f"🧪 FORCE_TOPIC override active — bypassing Sunday/plan check: {topic}")
+            else:
+                # Get next topic
+                topic = self.get_next_topic()
+                if topic is None:
+                    logger.info("✅ No pending videos — all slots done for today!")
+                    return True, None  # Success, but nothing to do
+                # Get planned video context (if from weekly plan)
+                planned = getattr(self, '_current_planned_video', None)
             duration = 60
-            
-            # Get planned video context (if from weekly plan)
-            planned = getattr(self, '_current_planned_video', None)
             
             # Mark topic as used IMMEDIATELY to prevent repeats if pipeline fails
             self.mark_topic_used(topic)
