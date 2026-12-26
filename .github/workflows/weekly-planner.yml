@@ -1,0 +1,69 @@
+name: Weekly Content Planner
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Sunday 12:00 AM IST = Saturday 18:30 UTC
+    - cron: '30 18 * * 6'
+
+concurrency:
+  group: weekly-planner
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  plan-week:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install lightweight planner dependencies
+        run: pip install --no-cache-dir google-genai python-dotenv firebase-admin requests
+
+      - name: Materialize .env from secrets
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
+          GEMINI_API_KEY_3: ${{ secrets.GEMINI_API_KEY_3 }}
+          FIREBASE_CREDENTIALS_BASE64: ${{ secrets.FIREBASE_CREDENTIALS_BASE64 }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+        run: |
+          python3 - << 'PY'
+          import os, pathlib, sys
+          if not os.environ.get("GEMINI_API_KEY", "").strip():
+              print("ERROR: Missing GEMINI_API_KEY secret", file=sys.stderr)
+              sys.exit(1)
+          keys = ["GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3", "FIREBASE_CREDENTIALS_BASE64", "FIREBASE_PROJECT_ID"]
+          lines = [f"{k}={os.environ[k]}" for k in keys if os.environ.get(k)]
+          p = pathlib.Path(".env")
+          p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          os.chmod(p, 0o600)
+          PY
+
+      - name: Restore persistent state from 'state' branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/gha_state.sh pull
+
+      - name: Generate weekly content plan
+        run: python3 weekly_planner.py
+
+      - name: Persist updated state to 'state' branch
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          bash scripts/gha_state.sh push "chore: update weekly plan (${{ github.run_id }})"
+
+      - name: Clean up .env
+        if: always()
+        run: rm -f .env
