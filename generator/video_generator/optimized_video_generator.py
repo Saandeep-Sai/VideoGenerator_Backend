@@ -171,16 +171,46 @@ logger = logging.getLogger(__name__)
 load_dotenv(override=True)
 
 try:
-    from ..model_config import GEMINI_MODELS, GROQ_CORRECTION_MODELS, OPENROUTER_FREE_MODELS
+    from ..model_config import (
+        GEMINI_MODELS,
+        GEMINI_TTS_MODELS,
+        GEMINI_TTS_TIMEOUT_S,
+        GEMINI_TTS_VOICE_ARSENAL,
+        GROQ_CORRECTION_MODELS,
+        OPENROUTER_FREE_MODELS,
+        WHISPER_MODEL,
+        load_env_keys,
+        strip_tts_expression_tags,
+    )
 except ImportError:
     try:
-        from generator.model_config import GEMINI_MODELS, GROQ_CORRECTION_MODELS, OPENROUTER_FREE_MODELS
+        from generator.model_config import (
+            GEMINI_MODELS,
+            GEMINI_TTS_MODELS,
+            GEMINI_TTS_TIMEOUT_S,
+            GEMINI_TTS_VOICE_ARSENAL,
+            GROQ_CORRECTION_MODELS,
+            OPENROUTER_FREE_MODELS,
+            WHISPER_MODEL,
+            load_env_keys,
+            strip_tts_expression_tags,
+        )
     except ImportError:
         import sys as _sys
         _parent_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         if _parent_dir not in _sys.path:
             _sys.path.insert(0, _parent_dir)
-        from model_config import GEMINI_MODELS, GROQ_CORRECTION_MODELS, OPENROUTER_FREE_MODELS
+        from model_config import (
+            GEMINI_MODELS,
+            GEMINI_TTS_MODELS,
+            GEMINI_TTS_TIMEOUT_S,
+            GEMINI_TTS_VOICE_ARSENAL,
+            GROQ_CORRECTION_MODELS,
+            OPENROUTER_FREE_MODELS,
+            WHISPER_MODEL,
+            load_env_keys,
+            strip_tts_expression_tags,
+        )
 
 @dataclass
 class NarrationSegment:
@@ -199,6 +229,122 @@ class NarrationSegment:
     layout_strategy: Optional[str] = None  # Layout type from narrative director
     visual_contract: Optional[str] = None  # GLOBAL: Frozen visual authority (JSON), persists through all stages
     sound_effects: Optional[list] = None  # SFX cues from narrative director [{trigger_word, type, intensity}]
+
+class GeminiTTSWrapper:
+    """
+    Gemini 3.8 TTS wrapper (v1beta REST) with per-project key rotation and
+    model fallback: gemini-3.8-flash-tts -> gemini-3.8-flash-lite-tts.
+
+    Sustained emotion goes in speechMetadata.style (never spoken aloud);
+    inline angle-bracket tags (<short pause>, <laugh>, etc.) stay in text.
+    """
+
+    EMOTION_STYLES = {
+        "excited": "high-energy, excited tech creator revealing a cool secret, brisk punchy Shorts pace, smiling tone",
+        "curious": "intrigued, conversational, rising curiosity on questions, leaning in like telling a friend",
+        "dramatic": "slightly slower, weighty, tense build-up for impact, crisp pauses",
+        "urgent": "fast, sharp, high-urgency warning tone, punchy emphasis",
+        "reflective": "warm, calm, thoughtful explanation, natural unhurried cadence",
+        "confident": "assured, crisp, knowledgeable developer tone, clear engaging delivery",
+        "curiosity": "intrigued, conversational, rising curiosity on questions",
+        "tension": "suspenseful, slightly hushed build-up before a reveal",
+        "surprise": "genuinely surprised, energetic lift, crisp punchline delivery",
+        "clarity": "clear, warm, brisk educational explainer tone, natural conversational pacing",
+        "satisfaction": "upbeat, reassuring wrap-up, warm smile in voice",
+        "neutral": "warm, clear, conversational tech creator tone, brisk Shorts pacing",
+    }
+
+    def __init__(self, voice: str, api_keys: List[str], models: Optional[List[str]] = None):
+        self.voice = voice
+        self.api_keys = list(api_keys)
+        self.models = list(models or GEMINI_TTS_MODELS)
+        self._key_idx = 0
+
+    def synthesize_sync(self, text: str, output_mp3_path: str, emotion: str = "neutral") -> str:
+        """Synthesize via Gemini 3.8 TTS and export MP3. Returns 'model:key_num' used."""
+        import base64
+        import io
+        import wave
+        import requests
+        from pydub import AudioSegment
+
+        style = self.EMOTION_STYLES.get((emotion or "neutral").lower(), self.EMOTION_STYLES["neutral"])
+        last_error = None
+
+        for model_name in self.models:
+            # Start from rotating key index so consecutive segments spread across projects
+            for offset in range(len(self.api_keys)):
+                k_idx = (self._key_idx + offset) % len(self.api_keys)
+                api_key = self.api_keys[k_idx]
+                url = (
+                    f"https://generativelanguage.googleapis.com/v1beta/models/"
+                    f"{model_name}:generateContent?key={api_key}"
+                )
+                payload = {
+                    "contents": [{
+                        "role": "user",
+                        "parts": [{"text": text, "speechMetadata": {"style": style}}],
+                    }],
+                    "generationConfig": {
+                        "responseModalities": ["AUDIO"],
+                        "speechConfig": {
+                            "voiceConfig": {
+                                "prebuiltVoiceConfig": {"voiceName": self.voice}
+                            }
+                        },
+                    },
+                }
+                try:
+                    resp = requests.post(url, json=payload, timeout=GEMINI_TTS_TIMEOUT_S)
+                    if resp.status_code == 200:
+                        inline = None
+                        for cand in resp.json().get("candidates", []):
+                            for part in cand.get("content", {}).get("parts", []):
+                                if part.get("inlineData", {}).get("data"):
+                                    inline = part["inlineData"]
+                                    break
+                            if inline:
+                                break
+                        if not inline:
+                            last_error = f"{model_name} returned empty audio"
+                            continue
+
+                        raw_audio = base64.b64decode(inline["data"])
+                        mime = (inline.get("mimeType") or "").lower()
+                        if mime.startswith("audio/wav") or raw_audio[:4] == b"RIFF":
+                            audio = AudioSegment.from_wav(io.BytesIO(raw_audio))
+                        else:
+                            m = re.search(r"rate=(\d+)", mime)
+                            sr = int(m.group(1)) if m else 24000
+                            buf = io.BytesIO()
+                            with wave.open(buf, "wb") as wf:
+                                wf.setnchannels(1)
+                                wf.setsampwidth(2)
+                                wf.setframerate(sr)
+                                wf.writeframes(raw_audio)
+                            buf.seek(0)
+                            audio = AudioSegment.from_wav(buf)
+
+                        audio.export(output_mp3_path, format="mp3", bitrate="192k")
+                        # Advance starting key for next segment (even load across projects)
+                        self._key_idx = (k_idx + 1) % len(self.api_keys)
+                        return f"{model_name}:key{k_idx + 1}"
+
+                    last_error = f"{model_name} key{k_idx + 1} HTTP {resp.status_code}: {resp.text[:160]}"
+                    logger.warning(f"⚠️ Gemini TTS failed: {last_error}")
+                    # Model-wide error -> jump straight to next TTS model
+                    if resp.status_code in (404, 503, 504):
+                        break
+                    # 429 / 401 / 403 / 500 -> try next API key on same model
+                except Exception as exc:
+                    last_error = f"{model_name} key{k_idx + 1}: {str(exc)[:140]}"
+                    logger.warning(f"⚠️ Gemini TTS error: {last_error}")
+                    err_l = str(exc).lower()
+                    if "timeout" in err_l or "timed out" in err_l:
+                        break
+
+        raise RuntimeError(f"All Gemini TTS models/keys failed. Last: {last_error}")
+
 
 class EdgeTTSWrapper:
     """Enhanced Edge TTS wrapper with retry logic and custom headers."""
@@ -594,25 +740,47 @@ config.flush_cache = False         # Keep cache between renders (CRITICAL for sp
             logger.error(f"Failed to initialize Groq client: {e}")
             self.config.use_groq_for_correction = False
     def _setup_tts(self) -> None:
-        try:
-            from edge_tts import Communicate
-            # Voice arsenal: randomly select one voice per video (50/50)
-            voice = random.choice(self.VOICE_ARSENAL)
-            self.selected_voice = voice
-            self.tts_model = EdgeTTSWrapper(voice=voice)
+        self.gemini_tts = None
+        self.tts_model = None
+        self.tts_available = False
+
+        # Primary: Gemini 3.8 TTS (expressive, style-directed, key + model rotation)
+        gemini_enabled = os.getenv("GEMINI_TTS_ENABLED", "true").lower() == "true"
+        gemini_keys = load_env_keys("GEMINI_API_KEY")
+        if gemini_enabled and gemini_keys and GEMINI_TTS_VOICE_ARSENAL:
+            gemini_voice = random.choice(GEMINI_TTS_VOICE_ARSENAL)
+            self.gemini_tts = GeminiTTSWrapper(
+                voice=gemini_voice,
+                api_keys=gemini_keys,
+                models=GEMINI_TTS_MODELS,
+            )
+            self.selected_voice = gemini_voice
             self.tts_available = True
-            logger.info(f"✅ Edge TTS initialized with voice: {voice}")
-            logger.info(f"🎨 Visual theme: {self.visual_theme_name}")
+            logger.info(
+                f"✅ Gemini TTS initialized: voice={gemini_voice}, "
+                f"models={GEMINI_TTS_MODELS}, keys={len(gemini_keys)}"
+            )
+
+        # Fallback: Edge TTS (receives regex-stripped clean text)
+        try:
+            from edge_tts import Communicate  # noqa: F401
+            edge_voice = random.choice(self.VOICE_ARSENAL)
+            self.tts_model = EdgeTTSWrapper(voice=edge_voice)
+            self.tts_available = True
+            if not self.selected_voice:
+                self.selected_voice = edge_voice
+            logger.info(f"✅ Edge TTS fallback initialized with voice: {edge_voice}")
         except ImportError:
-            self.tts_model = None
-            self.tts_available = False
-            logger.warning("❌ Edge TTS not installed. Please run: pip install edge-tts")
+            if not self.gemini_tts:
+                logger.warning("❌ Neither Gemini TTS nor Edge TTS available")
+
+        logger.info(f"🎨 Visual theme: {self.visual_theme_name}")
             
     
 
     async def generate_all_audio_segments(self, segments, temp_dir):
-        """Generate audio using Edge TTS (with gTTS fallback) for all segments.
-        
+        """Generate audio using Gemini 3.8 TTS (primary) -> Edge TTS (regex-cleaned) -> gTTS.
+
         Audio is kept at natural TTS speed to preserve quality.
         Downstream scripts adapt their duration to match actual audio length.
         """
@@ -622,37 +790,62 @@ config.flush_cache = False         # Keep cache between renders (CRITICAL for sp
 
         for i, segment in enumerate(segments):
             try:
-                text = segment.text.strip()
+                raw_text = segment.text.strip()
+                clean_text = strip_tts_expression_tags(raw_text) or raw_text
                 mp3_path = Path(temp_dir) / f"audio_segment_{i:03d}.mp3"
+                emotion = getattr(segment, 'emotion', 'neutral') or 'neutral'
+                synthesized = False
 
-                # Add delay between segments to avoid rate limiting (skip first segment)
+                # Small spacing between segments
                 if i > 0:
-                    await asyncio.sleep(2)  # 2 second delay between segments
+                    await asyncio.sleep(1.5)
 
-                # Try Edge TTS first — with emotion-driven prosody
-                try:
-                    emotion = getattr(segment, 'emotion', 'neutral') or 'neutral'
-                    prosody = self.EMOTION_PROSODY.get(emotion.lower(), self.EMOTION_PROSODY.get("neutral", {"rate": "+0%", "pitch": "+0Hz", "volume": "+0%"}))
-                    words_path = Path(temp_dir) / f"audio_segment_{i:03d}.words.json"
-                    await self.tts_model.synthesize(
-                        text, str(mp3_path),
-                        rate=prosody["rate"], pitch=prosody["pitch"], volume=prosody["volume"],
-                        words_output_path=str(words_path),
-                    )
-                    if words_path.exists():
-                        segment._words_path = str(words_path)
-                    logger.info(f"✅ Edge TTS: Segment {i+1} (emotion={emotion}, rate={prosody['rate']})")
-                except Exception as edge_error:
-                    # Fallback to gTTS if Edge TTS fails
-                    logger.warning(f"⚠️ Edge TTS failed for segment {i+1}, using gTTS fallback")
+                # 1. Primary: Gemini 3.8 TTS (keeps inline <tags> + speechMetadata.style)
+                if getattr(self, 'gemini_tts', None):
+                    try:
+                        used = await asyncio.to_thread(
+                            self.gemini_tts.synthesize_sync,
+                            raw_text, str(mp3_path), emotion
+                        )
+                        synthesized = True
+                        logger.info(
+                            f"✅ Gemini TTS: Segment {i+1} "
+                            f"(voice={self.gemini_tts.voice}, emotion={emotion}, via={used})"
+                        )
+                    except Exception as gemini_err:
+                        logger.warning(f"⚠️ Gemini TTS failed for segment {i+1}: {gemini_err}")
+
+                # 2. Fallback: Edge TTS (regex-stripped so vocal tags are never spoken raw)
+                if not synthesized and self.tts_model:
+                    try:
+                        prosody = self.EMOTION_PROSODY.get(
+                            emotion.lower(),
+                            self.EMOTION_PROSODY.get("neutral", {"rate": "+0%", "pitch": "+0Hz", "volume": "+0%"})
+                        )
+                        words_path = Path(temp_dir) / f"audio_segment_{i:03d}.words.json"
+                        await self.tts_model.synthesize(
+                            clean_text, str(mp3_path),
+                            rate=prosody["rate"], pitch=prosody["pitch"], volume=prosody["volume"],
+                            words_output_path=str(words_path),
+                        )
+                        if words_path.exists():
+                            segment._words_path = str(words_path)
+                        synthesized = True
+                        logger.info(f"✅ Edge TTS (cleaned): Segment {i+1} (emotion={emotion}, rate={prosody['rate']})")
+                    except Exception as edge_error:
+                        logger.warning(f"⚠️ Edge TTS failed for segment {i+1}: {edge_error}")
+
+                # 3. Last resort: gTTS (also regex-stripped)
+                if not synthesized:
+                    logger.warning(f"⚠️ Using gTTS fallback for segment {i+1}")
                     try:
                         from gtts import gTTS
-                        tts = gTTS(text=text, lang='en', slow=False)
+                        tts = gTTS(text=clean_text, lang='en', slow=False)
                         tts.save(str(mp3_path))
-                        logger.info(f"✅ gTTS: Segment {i+1}")
+                        synthesized = True
+                        logger.info(f"✅ gTTS (cleaned): Segment {i+1}")
                     except Exception as gtts_error:
-                        logger.error(f"❌ Both TTS methods failed for segment {i+1}: {gtts_error}")
-                        # Use fallback duration if both fail
+                        logger.error(f"❌ All TTS methods failed for segment {i+1}: {gtts_error}")
                         segment.duration = 10.0
                         segment.start_time = round(sum(s.duration for s in segments[:i]), 2)
                         segment.end_time = round(segment.start_time + 10.0, 2)
@@ -6284,7 +6477,7 @@ class Segment{index:03d}(Scene):
             if words:
                 logger.info(f"🎤 Loaded {len(words)} word timestamps from Edge TTS (Whisper skipped, 0 MB ML RAM)")
             elif os.getenv("ENABLE_WHISPER_CAPTIONS", "false").lower() == "true":
-                words = self._transcribe_for_captions(video_path, temp_dir_path)
+                words = self._transcribe_for_captions(video_path, temp_dir_path, segments=segments)
             else:
                 logger.warning(
                     "⚠️ No Edge TTS word timestamps found and ENABLE_WHISPER_CAPTIONS!=true — "
@@ -6328,7 +6521,7 @@ class Segment{index:03d}(Scene):
                 Path(enhanced_path).unlink()
             return video_path
 
-    def _transcribe_for_captions(self, video_path: str, temp_dir: Path) -> list:
+    def _transcribe_for_captions(self, video_path: str, temp_dir: Path, segments=None) -> list:
         """Extract audio and transcribe with faster-whisper for word timestamps."""
         from faster_whisper import WhisperModel
         
@@ -6341,10 +6534,21 @@ class Segment{index:03d}(Scene):
         ]
         subprocess.run(cmd, check=True, capture_output=True, timeout=60)
         
-        # Transcribe with tiny.en model (lightweight, fast)
-        logger.info("🎤 Loading faster-whisper tiny.en for captions...")
-        model = WhisperModel("tiny.en", device="cpu", compute_type="int8")
-        segments_iter, info = model.transcribe(audio_path, word_timestamps=True)
+        # Guide Whisper spelling of technical terms using the clean expected script
+        initial_prompt = None
+        if segments:
+            cleaned_parts = [strip_tts_expression_tags(getattr(s, "text", "")) for s in segments]
+            joined = " ".join(p for p in cleaned_parts if p).strip()
+            if joined:
+                initial_prompt = joined[:1200]
+        
+        whisper_model_name = os.getenv("WHISPER_MODEL", WHISPER_MODEL).strip() or "small.en"
+        logger.info(f"🎤 Loading faster-whisper {whisper_model_name} for captions...")
+        model = WhisperModel(whisper_model_name, device="cpu", compute_type="int8")
+        kwargs = {"word_timestamps": True}
+        if initial_prompt:
+            kwargs["initial_prompt"] = initial_prompt
+        segments_iter, info = model.transcribe(audio_path, **kwargs)
         
         words = []
         for seg in segments_iter:

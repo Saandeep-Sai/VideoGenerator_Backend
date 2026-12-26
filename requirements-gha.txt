@@ -13,9 +13,10 @@ scipy==1.16.0
 pydub==0.25.1
 srt==3.5.3
 
-# TTS (pinned to verified working version)
+# TTS (Gemini 3.8 TTS primary via REST; Edge TTS + gTTS fallback) + Whisper timestamps
 edge-tts==7.2.3
 gTTS>=2.5.4
+faster-whisper==1.2.1
 
 # LLM providers (Gemini primary, Groq + OpenRouter free fallback)
 google-genai

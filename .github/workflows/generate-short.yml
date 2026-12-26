@@ -59,7 +59,9 @@ jobs:
           YOUTUBE_TOKEN_JSON_B64: ${{ secrets.YOUTUBE_TOKEN_JSON_B64 }}
           YOUTUBE_CLIENT_SECRET_JSON_B64: ${{ secrets.YOUTUBE_CLIENT_SECRET_JSON_B64 }}
           ENABLE_CHROMADB: "false"
-          ENABLE_WHISPER_CAPTIONS: "false"
+          ENABLE_WHISPER_CAPTIONS: "true"
+          WHISPER_MODEL: "small.en"
+          GEMINI_TTS_ENABLED: "true"
         run: |
           set -euo pipefail
           python3 - << 'PY'
@@ -106,7 +108,7 @@ jobs:
               "INSTAGRAM_ENABLED", "INSTAGRAM_USER_ID", "Instagram_Access_Token",
               "YOUTUBE_CHANNEL_ID", "AI_TOPIC_GENERATION",
               "SMTP_HOST", "SMTP_PORT", "SMTP_EMAIL", "SMTP_PASSWORD", "REPORT_RECIPIENT_EMAIL",
-              "ENABLE_CHROMADB", "ENABLE_WHISPER_CAPTIONS",
+              "ENABLE_CHROMADB", "ENABLE_WHISPER_CAPTIONS", "WHISPER_MODEL", "GEMINI_TTS_ENABLED",
           ]
           lines = [f"ORACLE_KEY_FILE={oracle_pem}"]
           for key in dotenv_keys:
@@ -119,6 +121,12 @@ jobs:
           os.chmod(env_path, 0o600)
           print(f"Prepared runtime secrets ({len(lines)} env entries, 3 key/token files).")
           PY
+
+      - name: Cache faster-whisper model weights
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-whisper-small-en-v1
 
       - name: Restore persistent state from 'state' branch
         env:

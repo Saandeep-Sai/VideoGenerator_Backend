@@ -10,6 +10,7 @@ without touching code:
 """
 
 import os
+import re
 from typing import List
 
 
@@ -22,7 +23,7 @@ def _parse_csv_env(name: str, default: List[str]) -> List[str]:
 
 
 # Active Gemini models (pruned deprecated gemini-2.5-pro / gemini-2.5-flash).
-# gemini-4-hydrogen and gemini-3.x flash models are active on Google AI Studio.
+# Fast Flash models come first so overloaded heavy models don't stall runs.
 GEMINI_MODELS: List[str] = _parse_csv_env(
     "GEMINI_MODELS",
     [
@@ -36,6 +37,65 @@ GEMINI_MODELS: List[str] = _parse_csv_env(
         "gemini-4-hydrogen",
     ],
 )
+
+# Gemini 3.8 TTS models (primary expressive -> fast lite fallback)
+GEMINI_TTS_MODELS: List[str] = _parse_csv_env(
+    "GEMINI_TTS_MODELS",
+    [
+        "gemini-3.8-flash-tts",
+        "gemini-3.8-flash-lite-tts",
+    ],
+)
+
+# Verified Gemini Extended Voice Library IDs (GET /v1beta/voices)
+GEMINI_TTS_VOICE_ARSENAL: List[str] = _parse_csv_env(
+    "GEMINI_TTS_VOICES",
+    [
+        # Male
+        "en-us-cruz",   # Low, professional yet approachable
+        "en-us-zeno",   # High, cool, confident
+        "en-us-mako",   # Energetic, colorful, fast instructional host
+        "en-us-varo",   # Low, laid-back, encouraging
+        # Female
+        "en-us-fola",   # Medium, clear, friendly
+        "en-us-sola",   # High, relaxed teacher
+    ],
+)
+
+GEMINI_TTS_TIMEOUT_S: int = int(os.getenv("GEMINI_TTS_TIMEOUT_S", "60"))
+
+# faster-whisper model for word timestamps when Gemini TTS audio is used
+WHISPER_MODEL: str = os.getenv("WHISPER_MODEL", "small.en").strip() or "small.en"
+
+# Vocal/expression tags used by expressive TTS — stripped before Edge TTS/gTTS
+# and caption prompts without touching code syntax like Array<string> or arr[0].
+_TTS_TAG_KEYWORDS = (
+    r"pause|beat|silence|laugh(?:ter|ing)?|chuckle|giggle|snicker|sigh|gasp|"
+    r"cough|whisper(?:ing)?|breath(?:e|ing)?|yawn|groan|cry(?:ing)?|sob|pant|"
+    r"hum|scream|shout|yell|applause|music|clear(?:ing)?\s+throat|throat\s+clear|"
+    r"excited|curious|dramatic|urgent|reflective|confident|happy|sad|angry|"
+    r"nervous|calm|sarcastic|warm|cheerful|serious|surprised|surprise|soft(?:ly)?|"
+    r"loud(?:ly)?|slow(?:ly)?|fast|tone|voice|emphasis|smile|smiling"
+)
+_TTS_ANGLE_TAG_RE = re.compile(
+    rf"<\s*(?:(?:short|long|medium|brief|quick)\s+)?(?:{_TTS_TAG_KEYWORDS})\b[^>]*>",
+    re.IGNORECASE,
+)
+_TTS_BRACKET_TAG_RE = re.compile(
+    rf"\[\s*(?:(?:short|long|medium|brief|quick)\s+)?(?:{_TTS_TAG_KEYWORDS})\b[^\]]*\]",
+    re.IGNORECASE,
+)
+
+
+def strip_tts_expression_tags(text: str) -> str:
+    """Remove TTS vocal/expression cues so raw TTS (Edge TTS/gTTS) won't speak them."""
+    if not text:
+        return ""
+    cleaned = _TTS_ANGLE_TAG_RE.sub(" ", text)
+    cleaned = _TTS_BRACKET_TAG_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)
+    return cleaned.strip()
 
 # Active Groq models for fast Manim script correction.
 # Note: llama-3.1-8b-instant was retired on August 16, 2026.
