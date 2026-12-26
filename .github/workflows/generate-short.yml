@@ -1,0 +1,140 @@
+name: Generate & Upload Short/Reel
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Mon-Sat: 9:00 AM, 12:00 PM, 3:00 PM, 6:00 PM IST (03:30, 06:30, 09:30, 12:30 UTC)
+    - cron: '30 3,6,9,12 * * 1-6'
+
+concurrency:
+  group: short-generation
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  packages: read
+
+jobs:
+  generate-and-upload:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: ghcr.io/saandeep-sai/videogen-runner:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate required secrets & materialize runtime files
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
+          GEMINI_API_KEY_3: ${{ secrets.GEMINI_API_KEY_3 }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_API_KEY_2: ${{ secrets.OPENROUTER_API_KEY_2 }}
+          OPENROUTER_API_KEY_3: ${{ secrets.OPENROUTER_API_KEY_3 }}
+          OPENROUTER_API_KEY_4: ${{ secrets.OPENROUTER_API_KEY_4 }}
+          FIREBASE_CREDENTIALS_BASE64: ${{ secrets.FIREBASE_CREDENTIALS_BASE64 }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          ORACLE_USER_OCID: ${{ secrets.ORACLE_USER_OCID }}
+          ORACLE_TENANCY_OCID: ${{ secrets.ORACLE_TENANCY_OCID }}
+          ORACLE_FINGERPRINT: ${{ secrets.ORACLE_FINGERPRINT }}
+          ORACLE_REGION: ${{ secrets.ORACLE_REGION }}
+          ORACLE_BUCKET_NAME: ${{ secrets.ORACLE_BUCKET_NAME }}
+          INSTAGRAM_ENABLED: ${{ secrets.INSTAGRAM_ENABLED }}
+          INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID }}
+          Instagram_Access_Token: ${{ secrets.Instagram_Access_Token }}
+          YOUTUBE_CHANNEL_ID: ${{ secrets.YOUTUBE_CHANNEL_ID }}
+          AI_TOPIC_GENERATION: ${{ secrets.AI_TOPIC_GENERATION }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_EMAIL: ${{ secrets.SMTP_EMAIL }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          REPORT_RECIPIENT_EMAIL: ${{ secrets.REPORT_RECIPIENT_EMAIL }}
+          ORACLE_API_KEY_PEM_B64: ${{ secrets.ORACLE_API_KEY_PEM_B64 }}
+          YOUTUBE_TOKEN_JSON_B64: ${{ secrets.YOUTUBE_TOKEN_JSON_B64 }}
+          YOUTUBE_CLIENT_SECRET_JSON_B64: ${{ secrets.YOUTUBE_CLIENT_SECRET_JSON_B64 }}
+          ENABLE_CHROMADB: "false"
+          ENABLE_WHISPER_CAPTIONS: "false"
+        run: |
+          set -euo pipefail
+          python3 - << 'PY'
+          import base64, os, pathlib, sys
+
+          required = [
+              "GEMINI_API_KEY",
+              "OPENROUTER_API_KEY",
+              "FIREBASE_CREDENTIALS_BASE64",
+              "FIREBASE_PROJECT_ID",
+              "ORACLE_USER_OCID",
+              "ORACLE_TENANCY_OCID",
+              "ORACLE_FINGERPRINT",
+              "ORACLE_API_KEY_PEM_B64",
+              "YOUTUBE_TOKEN_JSON_B64",
+              "YOUTUBE_CLIENT_SECRET_JSON_B64",
+          ]
+          missing = [k for k in required if not os.environ.get(k, "").strip()]
+          if missing:
+              print(f"ERROR: Missing required GitHub Actions secret(s): {', '.join(missing)}", file=sys.stderr)
+              sys.exit(1)
+
+          secret_dir = pathlib.Path("/tmp/gha-secrets")
+          secret_dir.mkdir(parents=True, exist_ok=True)
+          oracle_pem = secret_dir / "oracle-api-key.pem"
+          oracle_pem.write_bytes(base64.b64decode(os.environ["ORACLE_API_KEY_PEM_B64"].strip()))
+          os.chmod(oracle_pem, 0o600)
+
+          for env_name, out_name in [
+              ("YOUTUBE_TOKEN_JSON_B64", "token.json"),
+              ("YOUTUBE_CLIENT_SECRET_JSON_B64", "client_secret.json"),
+          ]:
+              out_path = pathlib.Path(out_name)
+              out_path.write_bytes(base64.b64decode(os.environ[env_name].strip()))
+              os.chmod(out_path, 0o600)
+
+          dotenv_keys = [
+              "GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3",
+              "GROQ_API_KEY",
+              "OPENROUTER_API_KEY", "OPENROUTER_API_KEY_2", "OPENROUTER_API_KEY_3", "OPENROUTER_API_KEY_4",
+              "FIREBASE_CREDENTIALS_BASE64", "FIREBASE_PROJECT_ID",
+              "ORACLE_USER_OCID", "ORACLE_TENANCY_OCID", "ORACLE_FINGERPRINT",
+              "ORACLE_REGION", "ORACLE_BUCKET_NAME",
+              "INSTAGRAM_ENABLED", "INSTAGRAM_USER_ID", "Instagram_Access_Token",
+              "YOUTUBE_CHANNEL_ID", "AI_TOPIC_GENERATION",
+              "SMTP_HOST", "SMTP_PORT", "SMTP_EMAIL", "SMTP_PASSWORD", "REPORT_RECIPIENT_EMAIL",
+              "ENABLE_CHROMADB", "ENABLE_WHISPER_CAPTIONS",
+          ]
+          lines = [f"ORACLE_KEY_FILE={oracle_pem}"]
+          for key in dotenv_keys:
+              val = os.environ.get(key)
+              if val:
+                  lines.append(f"{key}={val}")
+
+          env_path = pathlib.Path(".env")
+          env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          os.chmod(env_path, 0o600)
+          print(f"Prepared runtime secrets ({len(lines)} env entries, 3 key/token files).")
+          PY
+
+      - name: Restore persistent state from 'state' branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/gha_state.sh pull
+
+      - name: Generate and upload Short + Reel
+        run: python3 youtube_shorts_scheduler_standalone.py --once
+
+      - name: Persist updated state to 'state' branch
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          bash scripts/gha_state.sh push "chore: update state after short run (${{ github.run_id }})"
+
+      - name: Clean up secret files
+        if: always()
+        run: rm -rf .env token.json client_secret.json /tmp/gha-secrets

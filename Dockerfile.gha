@@ -1,0 +1,38 @@
+FROM python:3.11-slim
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+# System dependencies: FFmpeg, Cairo/Pango (Manim), minimal LaTeX + dvisvgm, fonts, git
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      git \
+      ca-certificates \
+      ffmpeg \
+      build-essential \
+      cmake \
+      pkg-config \
+      libcairo2-dev \
+      libpango1.0-dev \
+      libglib2.0-0 \
+      libgl1 \
+      fonts-dejavu-core \
+      fonts-liberation \
+      dvisvgm \
+      texlive-latex-base \
+      texlive-latex-recommended \
+      texlive-latex-extra \
+      texlive-fonts-recommended \
+      texlive-science \
+    && fc-cache -fv \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements-gha.txt /tmp/requirements-gha.txt
+RUN pip install --upgrade pip wheel \
+    && pip install -r /tmp/requirements-gha.txt \
+    && rm -f /tmp/requirements-gha.txt
+
+# Verify core binaries & Python imports at image build time
+RUN ffmpeg -version | head -n 1 \
+    && manim --version \
+    && python3 -c "import oci, openai, groq, manim, firebase_admin, edge_tts, gtts; from google import genai; print('Runner image OK')"

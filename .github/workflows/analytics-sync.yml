@@ -1,0 +1,78 @@
+name: Weekly Analytics Sync
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Sunday 2:00 AM IST = Saturday 20:30 UTC
+    - cron: '30 20 * * 6'
+
+concurrency:
+  group: analytics-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  sync-analytics:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install lightweight analytics dependencies
+        run: pip install --no-cache-dir firebase-admin google-api-python-client google-auth-oauthlib google-auth requests python-dotenv
+
+      - name: Materialize secrets & OAuth files
+        env:
+          FIREBASE_CREDENTIALS_BASE64: ${{ secrets.FIREBASE_CREDENTIALS_BASE64 }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          YOUTUBE_CHANNEL_ID: ${{ secrets.YOUTUBE_CHANNEL_ID }}
+          YOUTUBE_TOKEN_JSON_B64: ${{ secrets.YOUTUBE_TOKEN_JSON_B64 }}
+          YOUTUBE_CLIENT_SECRET_JSON_B64: ${{ secrets.YOUTUBE_CLIENT_SECRET_JSON_B64 }}
+        run: |
+          python3 - << 'PY'
+          import base64, os, pathlib, sys
+          required = ["FIREBASE_CREDENTIALS_BASE64", "FIREBASE_PROJECT_ID", "YOUTUBE_TOKEN_JSON_B64", "YOUTUBE_CLIENT_SECRET_JSON_B64"]
+          missing = [k for k in required if not os.environ.get(k, "").strip()]
+          if missing:
+              print(f"ERROR: Missing required secret(s): {', '.join(missing)}", file=sys.stderr)
+              sys.exit(1)
+          for env_name, out_name in [
+              ("YOUTUBE_TOKEN_JSON_B64", "token.json"),
+              ("YOUTUBE_CLIENT_SECRET_JSON_B64", "client_secret.json"),
+          ]:
+              p = pathlib.Path(out_name)
+              p.write_bytes(base64.b64decode(os.environ[env_name].strip()))
+              os.chmod(p, 0o600)
+          keys = ["FIREBASE_CREDENTIALS_BASE64", "FIREBASE_PROJECT_ID", "YOUTUBE_CHANNEL_ID"]
+          lines = [f"{k}={os.environ[k]}" for k in keys if os.environ.get(k)]
+          ep = pathlib.Path(".env")
+          ep.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          os.chmod(ep, 0o600)
+          PY
+
+      - name: Restore persistent state from 'state' branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/gha_state.sh pull
+
+      - name: Run analytics sync
+        run: python3 sync_analytics.py
+
+      - name: Persist updated state to 'state' branch
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          bash scripts/gha_state.sh push "chore: update analytics patterns (${{ github.run_id }})"
+
+      - name: Clean up secret files
+        if: always()
+        run: rm -f .env token.json client_secret.json
