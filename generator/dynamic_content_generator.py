@@ -94,73 +94,88 @@ class DynamicContentGenerator:
         return topic.lower().strip().replace('"', '').replace("'", "")
     
     def _call_gemini_with_rotation(self, prompt: str, temperature: float = 0.7, max_tokens: int = 2048) -> str:
-        """Call Gemini with key-first-then-model rotation.
-        
-        Order: Key1+Model1 → Key2+Model1 → Key3+Model1
-             → Key1+Model2 → Key2+Model2 → ...
+        """Call Gemini with model-first rotation on 503/timeout/404 and key-first on 429/quota.
+
+        Worst case (all live models fail with model-wide errors on the current key):
+        switch to the next key and cycle through live models again.
         """
         from google.genai import types
         import time
-        
-        max_attempts = len(self.gemini_models) * len(self.gemini_clients) * 2
-        
-        for attempt in range(max_attempts):
+        from generator.model_config import (
+            GEMINI_TIMEOUT_MS,
+            classify_gemini_error,
+            choose_next_gemini_target,
+        )
+
+        num_models = len(self.gemini_models)
+        num_keys = len(self.gemini_clients)
+        start_model = self.current_model_index % max(num_models, 1)
+        attempted = set()
+        dead_models = set()
+        pass_blocked_models = set()
+        last_error = None
+
+        while len(attempted) < num_models * max(num_keys, 1):
+            model_name = self.gemini_models[self.current_model_index]
+            client = self.gemini_clients[self.current_key_index]
             try:
-                model_name = self.gemini_models[self.current_model_index]
-                client = self.gemini_clients[self.current_key_index]
-                config = types.GenerateContentConfig(
-                    temperature=temperature,
-                    max_output_tokens=max_tokens
-                )
+                try:
+                    config = types.GenerateContentConfig(
+                        temperature=temperature,
+                        max_output_tokens=max_tokens,
+                        http_options=types.HttpOptions(timeout=GEMINI_TIMEOUT_MS),
+                    )
+                except (TypeError, AttributeError):
+                    config = types.GenerateContentConfig(
+                        temperature=temperature,
+                        max_output_tokens=max_tokens,
+                    )
                 response = client.models.generate_content(
                     model=model_name,
                     contents=prompt,
-                    config=config
+                    config=config,
                 )
-                
+
                 if response is None or not hasattr(response, 'text') or response.text is None:
                     raise ValueError("Gemini returned None response")
-                
+
                 return response.text.strip()
-                
+
             except Exception as e:
-                error_str = str(e).lower()
-                is_rotation_error = (
-                    "quota" in error_str or 
-                    "429" in error_str or 
-                    "503" in error_str or
-                    "resource" in error_str or
-                    "overloaded" in error_str or
-                    "unavailable" in error_str or
-                    "rate limit" in error_str
-                )
-                
-                if is_rotation_error:
-                    model_name = self.gemini_models[self.current_model_index]
-                    key_num = self.current_key_index + 1
-                    logger.warning(f"⚠️ {model_name} on key {key_num}/{len(self.gemini_clients)}: {str(e)[:100]}")
-                    
-                    # Try next KEY with same model
-                    next_key = self.current_key_index + 1
-                    if next_key < len(self.gemini_clients):
-                        self.current_key_index = next_key
-                        logger.info(f"🔑 Trying next key for {model_name}...")
-                        time.sleep(2)
-                        continue
-                    
-                    # All keys exhausted → next model, reset keys
-                    next_model = self.current_model_index + 1
-                    if next_model < len(self.gemini_models):
-                        self.current_model_index = next_model
-                        self.current_key_index = 0
-                        new_model = self.gemini_models[next_model]
-                        logger.info(f"🔄 All keys exhausted for {model_name}, advancing to {new_model}...")
-                        time.sleep(2)
-                        continue
-                    
-                    raise RuntimeError(f"All models × all keys exhausted for topic generation")
-                else:
+                last_error = e
+                kind = classify_gemini_error(e)
+                if kind == "fatal":
                     raise
+
+                key_num = self.current_key_index + 1
+                logger.warning(
+                    f"⚠️ {model_name} on key {key_num}/{num_keys} [{kind}]: {str(e)[:100]}"
+                )
+                nxt = choose_next_gemini_target(
+                    num_models=num_models,
+                    num_keys=num_keys,
+                    cur_model=self.current_model_index,
+                    cur_key=self.current_key_index,
+                    kind=kind,
+                    attempted=attempted,
+                    dead_models=dead_models,
+                    pass_blocked_models=pass_blocked_models,
+                    start_model=start_model,
+                )
+                if nxt is None:
+                    break
+                next_model, next_key, reset_pass, reason = nxt
+                if reset_pass:
+                    pass_blocked_models.clear()
+                self.current_model_index = next_model
+                self.current_key_index = next_key
+                logger.info(
+                    f"🔄 Rotation ({reason}): → {self.gemini_models[next_model]} "
+                    f"(key {next_key + 1}/{num_keys})"
+                )
+                time.sleep(1 if kind in ("model_wide", "dead_model") else 2)
+
+        raise RuntimeError(f"All models × all keys exhausted for topic generation. Last: {last_error}")
     
     def _is_topic_similar(self, new_topic: str, used_topics: Set[str], threshold: float = 0.7) -> bool:
         """Check if new topic is too similar to any used topic"""

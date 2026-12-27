@@ -33,9 +33,16 @@ load_dotenv(override=True)
 
 logger = logging.getLogger(__name__)
 
-# Graph API version
+# Graph API version (host is selected automatically per token prefix:
+#   IG...  -> graph.instagram.com (Instagram Login API)
+#   EAA/EAG... -> graph.facebook.com (Facebook Login / Graph API)
 GRAPH_API_VERSION = "v26.0"
 GRAPH_API_BASE = f"https://graph.facebook.com/{GRAPH_API_VERSION}"
+
+
+def _resolve_graph_base(access_token: str) -> str:
+    host = "graph.instagram.com" if access_token.strip().startswith("IG") else "graph.facebook.com"
+    return f"https://{host}/{GRAPH_API_VERSION}"
 
 
 class InstagramGraphUploader:
@@ -55,6 +62,8 @@ class InstagramGraphUploader:
                 "Instagram user ID not found. "
                 "Set INSTAGRAM_USER_ID in .env"
             )
+        self.api_base = _resolve_graph_base(self.access_token)
+        logger.info(f"📱 Instagram API endpoint: {self.api_base}")
 
     # ── STEP 1: Create Media Container ──────────────────────────────
     def create_container(
@@ -70,7 +79,7 @@ class InstagramGraphUploader:
         Returns:
             Container creation ID, or None on failure.
         """
-        url = f"{GRAPH_API_BASE}/{self.user_id}/media"
+        url = f"{self.api_base}/{self.user_id}/media"
         payload = {
             "media_type": "REELS",
             "video_url": video_url,
@@ -116,7 +125,7 @@ class InstagramGraphUploader:
         Returns:
             True if container is FINISHED, False on timeout/error.
         """
-        url = f"{GRAPH_API_BASE}/{creation_id}"
+        url = f"{self.api_base}/{creation_id}"
         params = {
             "fields": "status_code",
             "access_token": self.access_token,
@@ -165,7 +174,7 @@ class InstagramGraphUploader:
         Returns:
             Published media ID, or None on failure.
         """
-        url = f"{GRAPH_API_BASE}/{self.user_id}/media_publish"
+        url = f"{self.api_base}/{self.user_id}/media_publish"
         payload = {
             "creation_id": creation_id,
             "access_token": self.access_token,
@@ -190,6 +199,26 @@ class InstagramGraphUploader:
             logger.error(f"❌ Publish request failed: {e}")
             return None
 
+    # ── STEP 3b: Fetch real Reel Permalink ──────────────────────────
+    def get_permalink(self, media_id: str) -> Optional[str]:
+        """Fetch the real clickable Reel permalink for a published media ID."""
+        url = f"{self.api_base}/{media_id}"
+        params = {
+            "fields": "permalink",
+            "access_token": self.access_token,
+        }
+        try:
+            resp = requests.get(url, params=params, timeout=30)
+            data = resp.json()
+            permalink = data.get("permalink")
+            if isinstance(permalink, str) and permalink.startswith("http"):
+                return permalink
+            logger.warning(f"⚠️ Permalink missing in Graph API response for {media_id}: {data}")
+            return None
+        except (requests.RequestException, ValueError) as e:
+            logger.warning(f"⚠️ Failed to fetch permalink for {media_id}: {e}")
+            return None
+
     # ── Full Upload Flow ────────────────────────────────────────────
     def upload_reel(
         self, video_url: str, topic: str, metadata: Dict = None
@@ -200,7 +229,7 @@ class InstagramGraphUploader:
         Args:
             video_url: Public URL to the video (e.g., Oracle Storage URL).
             topic: Video topic for caption generation.
-            metadata: Optional metadata dict (title, description, tags).
+            metadata: Optional metadata dict (title, description, tags, hashtags).
 
         Returns:
             Published media ID, or None on failure.
@@ -224,10 +253,14 @@ class InstagramGraphUploader:
         # Step 3: Publish
         media_id = self.publish(creation_id)
         if media_id:
-            logger.info(
-                f"🎉 Instagram Reel live! "
-                f"https://www.instagram.com/reel/{media_id}/"
-            )
+            permalink = self.get_permalink(media_id)
+            if permalink:
+                logger.info(f"🎉 Instagram Reel live! {permalink}")
+            else:
+                logger.info(
+                    f"🎉 Instagram Reel published! Media ID: {media_id} "
+                    f"(permalink lookup unavailable)"
+                )
         return media_id
 
     # ── Caption Generator ───────────────────────────────────────────
@@ -247,7 +280,7 @@ class InstagramGraphUploader:
         caption = f"{title}\n\n"
         caption += "💡 Quick tech knowledge for busy developers!\n\n"
 
-        hashtags = [
+        default_hashtags = [
             "#programming", "#coding", "#developer", "#tech",
             "#softwaredeveloper", "#webdevelopment", "#python",
             "#javascript", "#learntocode", "#100daysofcode",
@@ -256,6 +289,30 @@ class InstagramGraphUploader:
             "#codetutorial", "#webdev", "#codingbootcamp",
             "#programmerslife",
         ]
+
+        raw_hashtags = (metadata or {}).get("hashtags") if isinstance(metadata, dict) else None
+        hashtags = []
+        if raw_hashtags:
+            items = (
+                raw_hashtags.replace(",", " ").split()
+                if isinstance(raw_hashtags, str)
+                else raw_hashtags
+            )
+            seen = set()
+            for item in items:
+                tag = "".join(str(item).strip().split())
+                if not tag:
+                    continue
+                if not tag.startswith("#"):
+                    tag = f"#{tag}"
+                if len(tag) > 1 and tag.lower() not in seen:
+                    seen.add(tag.lower())
+                    hashtags.append(tag)
+                if len(hashtags) >= 20:
+                    break
+
+        if not hashtags:
+            hashtags = default_hashtags
 
         caption += " ".join(hashtags[:20])
         caption += "\n\n📚 Follow for more tech content!"

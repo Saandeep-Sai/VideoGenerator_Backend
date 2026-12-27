@@ -304,7 +304,7 @@ Include at least 1 `arrow` in CONTENT scenes to show connections.
 
 ## TOPIC
 "{topic}"
-
+{series_metadata_block}
 ## TIMING
 Total: {duration} seconds
 Scenes: EXACTLY {num_scenes} scenes
@@ -313,53 +313,61 @@ Per scene: ~{seconds_per_scene} seconds
 ## ASPECT RATIO
 {aspect_ratio}
 
-## OUTPUT FORMAT (JSON Array)
+## OUTPUT FORMAT (JSON Object)
 
-Return a JSON array. Each scene object:
+Return a single JSON object containing BOTH publish `metadata` (reused for YouTube Shorts + Instagram Reels) and `scenes`:
 
 ```json
-[
-  {{
-    "scene_id": "scene_001",
-    "type": "INTRO|CONTENT|OUTRO",
-    "concept": {{
-      "idea": "What this scene communicates",
-      "pedagogical_goal": "What the viewer should understand"
-    }},
-    "visual_metaphor": {{
-      "abstract_concept": "the core idea",
-      "concrete_representation": "relatable real-world analogy",
-      "metaphor_type": "container|process_flow|relationship|state|transformation|quantity|comparison|hierarchy",
-      "visual_elements": [
-        {{
-          "id": "elem1",
-          "element_type": "glass_card|code_block|icon_badge|tag_pill|progress_bar|node|label|boundary_box|arrow",
-          "label": "1-4 words MAX",
-          "position": "center|top_center|bottom_center|center_left|center_right|upper_center|lower_center|upper_left|upper_right|lower_left|lower_right",
-          "size": "medium|large",
-          "color": "BLUE|GREEN|RED|YELLOW|ORANGE|PURPLE|GOLD|WHITE|TEAL"
-        }}
-      ]
-    }},
-    "transformation": {{
-      "type": "intro_hook|explanation|reveal|conclusion",
-      "sequence": [
-        {{"action": "grow_from_center|slide_in_from_left|slide_in_from_right|draw_arrow|draw_border_then_fill|pulse|circumscribe|flash|fade_in|bounce", "target": "elem1", "narration_cue": "what narration phrase triggers this"}}
-      ]
-    }},
-    "narration": {{
-      "text": "35-50 words, conversational tone",
-      "emotion": "curiosity|tension|surprise|clarity|satisfaction|excited|dramatic|confident",
-      "sound_effects": [
-        {{"trigger_word": "exact word from narration text", "type": "impact|whoosh|reveal|pop|glitch|ding|click|swoosh|snap|success|warning", "intensity": "soft|medium|strong"}}
-      ],
-      "semantic_beats": [
-        {{"beat_phrase": "3-6 word phrase from narration", "visual_sync": "what visual event happens and why", "target_elements": ["elem1"]}}
-      ]
-    }},
-    "timing": {{ "cognitive_duration_estimate_seconds": {seconds_per_scene} }}
-  }}
-]
+{{
+  "metadata": {{
+    "title": "Catchy YouTube Shorts title under 100 chars including #Shorts",
+    "description": "Friendly conversational description (2-4 short lines), credits Code Tapasya, encourages comments, includes 5-8 hashtags",
+    "tags": ["programming", "coding", "tutorial", "shorts", "10-15 YouTube SEO tags without #"],
+    "hashtags": ["#programming", "#coding", "#15-20 Instagram Reel hashtags with #"]
+  }},
+  "scenes": [
+    {{
+      "scene_id": "scene_001",
+      "type": "INTRO|CONTENT|OUTRO",
+      "concept": {{
+        "idea": "What this scene communicates",
+        "pedagogical_goal": "What the viewer should understand"
+      }},
+      "visual_metaphor": {{
+        "abstract_concept": "the core idea",
+        "concrete_representation": "relatable real-world analogy",
+        "metaphor_type": "container|process_flow|relationship|state|transformation|quantity|comparison|hierarchy",
+        "visual_elements": [
+          {{
+            "id": "elem1",
+            "element_type": "glass_card|code_block|icon_badge|tag_pill|progress_bar|node|label|boundary_box|arrow",
+            "label": "1-4 words MAX",
+            "position": "center|top_center|bottom_center|center_left|center_right|upper_center|lower_center|upper_left|upper_right|lower_left|lower_right",
+            "size": "medium|large",
+            "color": "BLUE|GREEN|RED|YELLOW|ORANGE|PURPLE|GOLD|WHITE|TEAL"
+          }}
+        ]
+      }},
+      "transformation": {{
+        "type": "intro_hook|explanation|reveal|conclusion",
+        "sequence": [
+          {{"action": "grow_from_center|slide_in_from_left|slide_in_from_right|draw_arrow|draw_border_then_fill|pulse|circumscribe|flash|fade_in|bounce", "target": "elem1", "narration_cue": "what narration phrase triggers this"}}
+        ]
+      }},
+      "narration": {{
+        "text": "35-50 words, conversational tone",
+        "emotion": "curiosity|tension|surprise|clarity|satisfaction|excited|dramatic|confident",
+        "sound_effects": [
+          {{"trigger_word": "exact word from narration text", "type": "impact|whoosh|reveal|pop|glitch|ding|click|swoosh|snap|success|warning", "intensity": "soft|medium|strong"}}
+        ],
+        "semantic_beats": [
+          {{"beat_phrase": "3-6 word phrase from narration", "visual_sync": "what visual event happens and why", "target_elements": ["elem1"]}}
+        ]
+      }},
+      "timing": {{ "cognitive_duration_estimate_seconds": {seconds_per_scene} }}
+    }}
+  ]
+}}
 ```
 
 ---
@@ -429,12 +437,14 @@ class SceneSpecGenerator:
         """
         self.llm_client = llm_client
         self.config = config or GenerationConfig()
+        self.last_publish_metadata: Optional[Dict[str, Any]] = None
     
     def generate_specifications(
         self,
         topic: str,
         total_duration: int,
         visual_contracts: Optional[List[dict]] = None,
+        series_context: Optional[dict] = None,
     ) -> Tuple[List[SceneSpecification], List[str]]:
         """
         Generate scene specifications for a topic.
@@ -483,8 +493,22 @@ class SceneSpecGenerator:
             except Exception as e:
                 logger.warning(f"⚠️ Could not inject visual contract into prompt: {e}")
         
+        self.last_publish_metadata = None
         if not visual_contract_block:
             visual_contract_block = "(No visual contract provided — use your best judgment for depiction mode.)"
+
+        series_metadata_block = ""
+        if series_context and series_context.get("part_number"):
+            pn = series_context.get("part_number")
+            tp = series_context.get("total_parts") or "?"
+            sub = series_context.get("subtitle") or ""
+            series_metadata_block = (
+                f"\n## SERIES INFO (MANDATORY for metadata.title & metadata.description)\n"
+                f"- This is Part {pn} of {tp} in the \"{topic}\" series.\n"
+                f"- Part subtitle: \"{sub}\"\n"
+                f"- `metadata.title` MUST include \"Part {pn}\" (or \"Day {pn}\") and \"#Shorts\", under 100 chars.\n"
+                f"- `metadata.description` should mention this is Part {pn}/{tp} of the series.\n"
+            )
         
         # Build prompt
         prompt = SCENE_SPEC_GENERATION_PROMPT.format(
@@ -494,6 +518,7 @@ class SceneSpecGenerator:
             seconds_per_scene=int(seconds_per_scene),
             aspect_ratio=self.config.aspect_ratio,
             visual_contract_block=visual_contract_block,
+            series_metadata_block=series_metadata_block,
         )
         
         try:
@@ -509,8 +534,18 @@ class SceneSpecGenerator:
             
             logger.info(f"📥 Received response: {len(response)} chars")
             
-            # Parse JSON from response
-            specs_data = self._extract_json(response)
+            # Parse JSON payload (supports {"metadata": ..., "scenes": [...]} or legacy [...])
+            specs_data, raw_metadata = self._extract_json_payload(response)
+            self.last_publish_metadata = self._normalize_publish_metadata(
+                raw_metadata, topic, series_context
+            )
+            if self.last_publish_metadata:
+                logger.info(
+                    f"📦 Extracted publish metadata from scene specs "
+                    f"(title='{self.last_publish_metadata['title'][:50]}...', "
+                    f"tags={len(self.last_publish_metadata['tags'])}, "
+                    f"hashtags={len(self.last_publish_metadata['hashtags'])})"
+                )
             logger.info(f"✅ Parsed {len(specs_data)} scene specifications from JSON")
             
             # Convert to SceneSpecification objects and validate
@@ -566,6 +601,168 @@ class SceneSpecGenerator:
         except Exception:
             pass # Don't fail if logging fails
     
+    @staticmethod
+    def _find_balanced_json(text: str, start_idx: int, open_ch: str, close_ch: str) -> int:
+        """Return exclusive end index of balanced JSON block, ignoring braces inside strings."""
+        depth = 0
+        in_str = False
+        escaped = False
+        for i in range(start_idx, len(text)):
+            ch = text[i]
+            if in_str:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_str = False
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch == open_ch:
+                depth += 1
+            elif ch == close_ch:
+                depth -= 1
+                if depth == 0:
+                    return i + 1
+        return -1
+
+    def _extract_json_payload(
+        self, response: str
+    ) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        """Extract (scenes, metadata) from {"metadata": ..., "scenes": [...]} or legacy [...]."""
+        import re
+
+        if not response:
+            raise ValueError("Empty response from LLM")
+
+        def _unwrap(obj):
+            if isinstance(obj, dict) and isinstance(obj.get("scenes"), list):
+                meta = obj.get("metadata")
+                return obj["scenes"], meta if isinstance(meta, dict) else None
+            if isinstance(obj, list):
+                return obj, None
+            return None
+
+        # Strategy 1: fenced ```json ... ``` block
+        for match in re.finditer(r'```(?:json)?\s*([\s\S]*?)\s*```', response):
+            candidate = match.group(1).strip()
+            if not candidate.startswith(("{", "[")):
+                continue
+            for raw_text in (candidate, self._fix_common_json_issues(candidate)):
+                try:
+                    unwrapped = _unwrap(json.loads(raw_text))
+                    if unwrapped is not None:
+                        return unwrapped
+                except json.JSONDecodeError:
+                    continue
+
+        # Strategy 2: outermost { ... } object (when wrapper object comes before bare array)
+        cleaned = re.sub(r'```(?:json)?', '', response).strip()
+        obj_start = cleaned.find("{")
+        arr_start = cleaned.find("[")
+        if obj_start != -1 and (arr_start == -1 or obj_start < arr_start):
+            obj_end = self._find_balanced_json(cleaned, obj_start, "{", "}")
+            if obj_end > obj_start:
+                obj_str = cleaned[obj_start:obj_end]
+                for raw_text in (obj_str, self._fix_common_json_issues(obj_str)):
+                    try:
+                        unwrapped = _unwrap(json.loads(raw_text))
+                        if unwrapped is not None:
+                            return unwrapped
+                    except json.JSONDecodeError:
+                        continue
+
+        # Strategy 3: legacy JSON array fallback
+        return self._extract_json(response), None
+
+    @staticmethod
+    def _normalize_publish_metadata(
+        raw: Optional[Dict[str, Any]],
+        topic: str,
+        series_context: Optional[dict] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Normalize embedded metadata dict to match YouTube/Instagram publisher contracts."""
+        import re
+
+        if not isinstance(raw, dict):
+            return None
+
+        title = re.sub(r"\s+", " ", str(raw.get("title") or "")).strip()
+        description = str(raw.get("description") or "").strip()
+        if not title and not description:
+            return None
+
+        clean_topic = topic.replace('"', "").replace("'", "").strip()
+        if not title:
+            title = f"Learn {clean_topic} in 60 Seconds! #Shorts"
+
+        pn = series_context.get("part_number") if series_context else None
+        tp = series_context.get("total_parts") if series_context else None
+        sub = (series_context.get("subtitle") or "").strip() if series_context else ""
+        if pn and pn > 0:
+            tl = title.lower()
+            if f"part {pn}" not in tl and f"day {pn}" not in tl:
+                if sub:
+                    title = f"{clean_topic} Part {pn}: {sub} #Shorts"
+                else:
+                    title = f"{clean_topic} Part {pn} #Shorts"
+
+        if "#shorts" not in title.lower():
+            title = f"{title} #Shorts"
+        if len(title) > 100:
+            suffix = " #Shorts"
+            core = re.sub(r"\s*#shorts\b", "", title, flags=re.IGNORECASE).strip()
+            title = f"{core[: 100 - len(suffix) - 3].rstrip()}...{suffix}"
+
+        if not description:
+            series_note = f"\n\nPart {pn}/{tp} of the {clean_topic} series!" if pn and tp else ""
+            description = (
+                f"Quick breakdown of {clean_topic} by Code Tapasya!{series_note}\n\n"
+                "#Programming #Coding #Tutorial #LearnToCode #Shorts"
+            )
+
+        raw_tags = raw.get("tags") or []
+        if isinstance(raw_tags, str):
+            raw_tags = raw_tags.split(",")
+        tags: List[str] = []
+        seen_tags = set()
+        for item in raw_tags:
+            t = str(item).strip().lstrip("#").strip()
+            if t and t.lower() not in seen_tags:
+                seen_tags.add(t.lower())
+                tags.append(t)
+            if len(tags) >= 15:
+                break
+        if not tags:
+            tags = ["programming", "coding", "tutorial", "shorts", "education", "tech", "developer"]
+
+        raw_hashtags = raw.get("hashtags") or []
+        if isinstance(raw_hashtags, str):
+            raw_hashtags = re.split(r"[\s,]+", raw_hashtags)
+        hashtags: List[str] = []
+        seen_hs = set()
+        for item in raw_hashtags:
+            h = re.sub(r"\s+", "", str(item).strip())
+            if not h:
+                continue
+            if not h.startswith("#"):
+                h = f"#{h}"
+            if len(h) > 1 and h.lower() not in seen_hs:
+                seen_hs.add(h.lower())
+                hashtags.append(h)
+            if len(hashtags) >= 20:
+                break
+
+        result: Dict[str, Any] = {
+            "title": title,
+            "description": description,
+            "tags": tags,
+        }
+        if hashtags:
+            result["hashtags"] = hashtags
+        return result
+
     def _extract_json(self, response: str) -> List[Dict[str, Any]]:
         """Extract JSON array from LLM response with robust parsing."""
         import re

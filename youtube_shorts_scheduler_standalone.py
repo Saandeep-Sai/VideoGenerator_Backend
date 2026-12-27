@@ -411,78 +411,50 @@ class StandaloneYouTubeShortsGenerator:
             resource_monitor.cleanup_memory()
             return None
     
-    def upload_to_youtube(self, video_path: str, topic: str, duration: int, planned_video: dict = None) -> Optional[str]:
-        """Upload video to YouTube with dynamic metadata (series-aware titles)"""
-        try:
-            logger.info(f"📤 Uploading to YouTube...")
-            
-            # Build series-aware title — part number always visible
-            if planned_video and planned_video.get('total_parts', 0) > 0:
-                part_n = planned_video['part_number']
-                total = planned_video['total_parts']
-                subtitle = planned_video.get('subtitle', '')
+    def _resolve_publish_metadata(self, topic: str, duration: int, planned_video: dict = None) -> dict:
+        """Resolve publish metadata ONCE: prefer scene-spec metadata, fallback to 1 Gemini call."""
+        embedded = getattr(self.pipeline, '_last_publish_metadata', None)
+        if (
+            isinstance(embedded, dict)
+            and embedded.get('title')
+            and embedded.get('description')
+            and embedded.get('tags')
+        ):
+            logger.info(
+                f"♻️ Reusing embedded publish metadata from scene specs "
+                f"(0 extra Gemini calls) - Title: {embedded['title'][:50]}..."
+            )
+            return embedded
 
-                if total > 1:
-                    # Multi-part series: "Topic (Part 1/4): Subtitle #Shorts"
-                    title = f"{topic} (Part {part_n}/{total}): {subtitle} #Shorts"
-                    if len(title) > 100:
-                        # Fallback: shorter version still keeps part number
-                        title = f"{topic} - Part {part_n}/{total} #Shorts"
-                else:
-                    # Single-part (standalone from plan) — use AI title
-                    try:
-                        metadata = self.dynamic_content.generate_youtube_metadata(topic, duration) if self.dynamic_content else {}
-                        title = metadata.get('title', f"{topic} Explained! 🔥 #Shorts")
-                    except Exception:
-                        title = f"{topic} Explained! 🔥 #Shorts"
-            elif self.dynamic_content:
-                try:
-                    metadata = self.dynamic_content.generate_youtube_metadata(topic, duration)
-                    title = metadata['title']
-                except Exception:
-                    title = f"Wait, THIS is {topic}?! 🤯 #Shorts"
-            else:
-                title = f"{topic} Explained! 🔥 #Shorts"
-            
+        if self.dynamic_content:
+            try:
+                _pn = planned_video.get('part_number') if planned_video else None
+                _tp = planned_video.get('total_parts') if planned_video else None
+                _sub = planned_video.get('subtitle') if planned_video else None
+                metadata = self.dynamic_content.generate_youtube_metadata(
+                    topic, duration,
+                    part_number=_pn, total_parts=_tp, subtitle=_sub
+                )
+                if isinstance(metadata, dict) and metadata.get('title'):
+                    logger.info(f"📈 Generated publish metadata (fallback, 1 call) - Title: {metadata['title'][:50]}...")
+                    return metadata
+            except Exception as e:
+                logger.warning(f"⚠️ Dynamic metadata failed: {e}, using static fallback")
+
+        title = f"{topic} Explained! 🔥 #Shorts"
+        if planned_video and planned_video.get('total_parts', 0) > 1:
+            part_n = planned_video['part_number']
+            total = planned_video['total_parts']
+            subtitle = planned_video.get('subtitle', '')
+            title = f"{topic} (Part {part_n}/{total}): {subtitle} #Shorts"
             if len(title) > 100:
-                title = title[:97] + "..."
-            
-            # Generate dynamic metadata (description + tags) if available
-            if self.dynamic_content:
-                try:
-                    _pn = planned_video.get('part_number') if planned_video else None
-                    _tp = planned_video.get('total_parts') if planned_video else None
-                    _sub = planned_video.get('subtitle') if planned_video else None
-                    metadata = self.dynamic_content.generate_youtube_metadata(
-                        topic, duration,
-                        part_number=_pn, total_parts=_tp, subtitle=_sub
-                    )
-                    title = metadata['title']
-                    description = metadata['description']
-                    tags = metadata['tags']
-                    logger.info(f"📈 Using dynamic metadata - Title: {title[:50]}...")
-                except Exception as e:
-                    logger.warning(f"⚠️ Dynamic metadata failed: {e}, using fallback")
-                    # Friendly fallback metadata
-                    title = f"Wait, THIS is {topic}?! 🤯 #Shorts"
-                    if len(title) > 100:
-                        title = f"{topic} Made Simple! 💡 #Shorts"
-                    description = f"""Okay so I tried to explain {topic} like I'm telling a friend... and it's actually way simpler than it sounds! 💡
+                title = f"{topic} - Part {part_n}/{total} #Shorts"
+        if len(title) > 100:
+            title = title[:97] + "..."
 
-If this made sense to you, drop a 🔥 in the comments!
-
-Hit subscribe if you want more bite-sized coding tips - we're making this stuff actually fun! 😄
-
-Huge shoutout to Code Tapasya for the amazing content! 🙌
-
-#Programming #Coding #Tutorial #LearnToCode #Developer #TechTips"""
-                    tags = ['Programming', 'Coding', 'Tutorial', 'Shorts', 'Education']
-            else:
-                # Friendly static metadata
-                title = f"I Learned {topic} in {duration}s! #Shorts"
-                if len(title) > 100:
-                    title = f"{topic} Explained! 🔥 #Shorts"
-                description = f"""Ever wonder how {topic} actually works? I got you! 💡
+        return {
+            'title': title,
+            'description': f"""Ever wonder how {topic} actually works? I got you! 💡
 
 This quick breakdown makes it SO much easier to understand. No boring lectures, just the good stuff!
 
@@ -490,8 +462,30 @@ Drop a comment if this helped you out! 🙌
 
 Thanks to Code Tapasya for making coding fun!
 
-#Programming #Coding #Tutorial #LearnToCode #Developer #TechTips"""
-                tags = ['Programming', 'Coding', 'Tutorial', 'Shorts', 'Education']
+#Programming #Coding #Tutorial #LearnToCode #Developer #TechTips""",
+            'tags': ['Programming', 'Coding', 'Tutorial', 'Shorts', 'Education'],
+        }
+
+    def upload_to_youtube(self, video_path: str, topic: str, duration: int, planned_video: dict = None, metadata: dict = None) -> Optional[str]:
+        """Upload video to YouTube using pre-resolved metadata (zero extra LLM calls)."""
+        try:
+            logger.info(f"📤 Uploading to YouTube...")
+
+            if not metadata:
+                metadata = self._resolve_publish_metadata(topic, duration, planned_video)
+
+            title = metadata.get('title') or f"{topic} Explained! 🔥 #Shorts"
+            description = metadata.get('description') or ''
+            tags = metadata.get('tags') or ['Programming', 'Coding', 'Tutorial', 'Shorts', 'Education']
+
+            if planned_video and planned_video.get('total_parts', 0) > 1:
+                part_n = planned_video['part_number']
+                total = planned_video['total_parts']
+                if f"part {part_n}" not in title.lower() and f"day {part_n}" not in title.lower():
+                    subtitle = planned_video.get('subtitle', '')
+                    title = f"{topic} (Part {part_n}/{total}): {subtitle} #Shorts" if subtitle else f"{topic} - Part {part_n}/{total} #Shorts"
+            if len(title) > 100:
+                title = title[:97] + "..."
             
             response = upload_short_with_metadata(video_path, title, description, tags)
             video_id = response.get('id')
@@ -579,6 +573,7 @@ Thanks to Code Tapasya for making coding fun!
                 self.pipeline._series_context = planned
             else:
                 self.pipeline._series_context = None
+            self.pipeline._last_publish_metadata = None
             
             try:
                 video_path = await asyncio.wait_for(
@@ -597,25 +592,26 @@ Thanks to Code Tapasya for making coding fun!
             # Capture narration summary for series continuity
             narration_summary = getattr(self.pipeline, '_last_narration_summary', None)
             
+            # Resolve publish metadata ONCE (reuses scene-spec metadata when present)
+            publish_metadata = self._resolve_publish_metadata(topic, duration, planned_video=planned)
+
             # Step 2: Upload to YouTube with series-aware title
             logger.info("📺 Step 2: Uploading to YouTube...")
-            youtube_video_id = self.upload_to_youtube(video_path, topic, duration, planned_video=planned)
+            youtube_video_id = self.upload_to_youtube(
+                video_path, topic, duration,
+                planned_video=planned,
+                metadata=publish_metadata,
+            )
             if not youtube_video_id:
                 logger.warning("⚠️ YouTube upload failed, but continuing with Oracle")
             else:
                 # Track video for analytics (enables viewership-based topic selection)
                 try:
                     from analytics.integrated_analytics import track_uploaded_video
-                    metadata = self.dynamic_content.generate_youtube_metadata(
-                        topic, duration,
-                        part_number=planned.get('part_number') if planned else None,
-                        total_parts=planned.get('total_parts') if planned else None,
-                        subtitle=planned.get('subtitle') if planned else None
-                    ) if self.dynamic_content else None
                     track_uploaded_video(
                         youtube_video_id=youtube_video_id,
                         topic=topic,
-                        metadata=metadata
+                        metadata=publish_metadata,
                     )
                     logger.info(f"📊 Video tracked for analytics: {youtube_video_id}")
                 except Exception as e:
@@ -631,20 +627,8 @@ Thanks to Code Tapasya for making coding fun!
             logger.info("📱 Step 4: Uploading to Instagram Reels via Graph API...")
             instagram_media_id = None
             try:
-                # Generate metadata for Instagram caption
-                metadata = None
-                try:
-                    metadata = self.dynamic_content.generate_youtube_metadata(
-                        topic, duration,
-                        part_number=planned.get('part_number') if planned else None,
-                        total_parts=planned.get('total_parts') if planned else None,
-                        subtitle=planned.get('subtitle') if planned else None
-                    ) if self.dynamic_content else None
-                except:
-                    pass
-                
                 # Graph API uses the Oracle Storage public URL (not local file path)
-                instagram_media_id = upload_reel_to_instagram(video_url, topic, metadata)
+                instagram_media_id = upload_reel_to_instagram(video_url, topic, publish_metadata)
                 if instagram_media_id:
                     logger.info(f"✅ Instagram Reel uploaded: {instagram_media_id}")
                 else:

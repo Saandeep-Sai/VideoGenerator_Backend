@@ -4170,91 +4170,97 @@ class OptimizedVideoGenerationPipeline(VideoGenerationPipeline):
         return True
     def _call_gemini_with_rotation(self, prompt: str, generation_config: dict, task_name: str):
         """
-        Call Gemini with key-first-then-model rotation strategy.
-        
-        Order: Key1+Model1 → Key2+Model1 → Key3+Model1
-             → Key1+Model2 → Key2+Model2 → Key3+Model2
-             → Key1+Model3 → ...
-        
-        On temporary errors (503/overloaded): skip to next KEY, same model.
-        On quota errors (429/exhausted): skip to next KEY, same model.
-        Only when ALL keys fail for a model → advance to next model.
+        Call Gemini with model-first rotation on 503/timeout/404 and key-first on 429/quota.
+
+        Worst case (all live models fail with model-wide errors on the current key):
+        switch to the next key and cycle through live models again.
         """
         from google.genai import types
         import time
-        
-        max_total_attempts = len(self.gemini_models) * max(len(self.gemini_clients), 1) * 2
-        attempt = 0
-        
-        while attempt < max_total_attempts:
-            attempt += 1
+        from ..model_config import (
+            GEMINI_TIMEOUT_MS,
+            classify_gemini_error,
+            choose_next_gemini_target,
+        )
+
+        num_models = len(self.gemini_models)
+        num_keys = max(len(self.gemini_clients), 1)
+        start_model = self.current_gemini_model_index % max(num_models, 1)
+        attempted = set()
+        dead_models = set()
+        pass_blocked_models = set()
+        last_error = None
+
+        while len(attempted) < num_models * num_keys:
             try:
                 model_name = self.gemini_models[self.current_gemini_model_index]
-                config = types.GenerateContentConfig(
-                    temperature=generation_config.get('temperature', 0.7),
-                    max_output_tokens=generation_config.get('max_output_tokens', 8192)
-                )
-                
-                # Use the current client (bound to current key)
+                try:
+                    config = types.GenerateContentConfig(
+                        temperature=generation_config.get('temperature', 0.7),
+                        max_output_tokens=generation_config.get('max_output_tokens', 8192),
+                        http_options=types.HttpOptions(timeout=GEMINI_TIMEOUT_MS),
+                    )
+                except (TypeError, AttributeError):
+                    config = types.GenerateContentConfig(
+                        temperature=generation_config.get('temperature', 0.7),
+                        max_output_tokens=generation_config.get('max_output_tokens', 8192),
+                    )
+
                 response = self.gemini_client.models.generate_content(
                     model=model_name,
                     contents=prompt,
                     config=config
                 )
-                
-                # Validate response
+
                 if response is None:
                     raise ValueError("Gemini returned None response")
                 if not hasattr(response, 'text') or response.text is None:
                     raise ValueError("Gemini response missing or None text")
-                
+
                 return response
-                
+
             except Exception as e:
-                error_str = str(e).lower()
-                error_type = type(e).__name__
-                
-                is_rotation_error = (
-                    "quota" in error_str or 
-                    "429" in error_str or 
-                    "503" in error_str or
-                    "resource" in error_str or
-                    "overloaded" in error_str or
-                    "unavailable" in error_str or
-                    "rate limit" in error_str or
-                    error_type == "ServerError" or
-                    "none response" in error_str or
-                    "missing or none text" in error_str
-                )
-                
-                if is_rotation_error:
-                    model = self.gemini_models[self.current_gemini_model_index]
-                    key_num = self.current_gemini_key_index + 1
-                    logger.warning(
-                        f"⚠️ {model} on key {key_num}/{len(self.gemini_clients)} "
-                        f"failed for {task_name}: {str(e)[:150]}"
-                    )
-                    
-                    # Try next KEY with same model
-                    if self._rotate_gemini_key():
-                        logger.info(f"🔑 Trying next key for same model ({model})...")
-                        time.sleep(2)
-                        continue
-                    
-                    # All keys exhausted for this model → try next MODEL
-                    if self._rotate_gemini_model():
-                        new_model = self.gemini_models[self.current_gemini_model_index]
-                        logger.info(f"🔄 All keys exhausted for {model}, advancing to {new_model}...")
-                        time.sleep(2)
-                        continue
-                    
-                    # All models × all keys exhausted
-                    raise RuntimeError(
-                        f"All Gemini models × all keys exhausted for {task_name}. "
-                        f"Models: {self.gemini_models}, Keys: {len(self.gemini_clients)}"
-                    )
-                else:
+                last_error = e
+                kind = classify_gemini_error(e)
+                if kind == "fatal":
                     raise
+
+                model = self.gemini_models[self.current_gemini_model_index]
+                key_num = self.current_gemini_key_index + 1
+                logger.warning(
+                    f"⚠️ {model} on key {key_num}/{num_keys} "
+                    f"failed [{kind}] for {task_name}: {str(e)[:150]}"
+                )
+                nxt = choose_next_gemini_target(
+                    num_models=num_models,
+                    num_keys=num_keys,
+                    cur_model=self.current_gemini_model_index,
+                    cur_key=self.current_gemini_key_index,
+                    kind=kind,
+                    attempted=attempted,
+                    dead_models=dead_models,
+                    pass_blocked_models=pass_blocked_models,
+                    start_model=start_model,
+                )
+                if nxt is None:
+                    break
+                next_model, next_key, reset_pass, reason = nxt
+                if reset_pass:
+                    pass_blocked_models.clear()
+                self.current_gemini_model_index = next_model
+                if self.gemini_clients:
+                    self.current_gemini_key_index = next_key
+                    self.gemini_client = self.gemini_clients[next_key]
+                logger.info(
+                    f"🔄 Rotation ({reason}): → {self.gemini_models[next_model]} "
+                    f"(key {next_key + 1}/{num_keys})"
+                )
+                time.sleep(1 if kind in ("model_wide", "dead_model") else 2)
+
+        raise RuntimeError(
+            f"All Gemini models × all keys exhausted for {task_name}. "
+            f"Models: {self.gemini_models}, Keys: {num_keys}. Last: {last_error}"
+        )
         
     async def generate_video_full_parallel(self, topic: str, duration: int, output_filename: Optional[str] = None) -> str:
         """Generate video for all segments in one go: audio → script → video → sync → final concat."""
@@ -4263,6 +4269,7 @@ class OptimizedVideoGenerationPipeline(VideoGenerationPipeline):
             output_filename = f"{self.config.output_dir}/{safe_topic}_final_video.mp4"
 
         logger.info(f"🚀 Starting FULL PARALLEL video generation for topic: {topic} [{duration}s]")
+        self._last_publish_metadata = None
 
         # *** PRE-RUN CLEANUP: Wipe stale temp files from any previous run ***
         # If the previous run crashed (OOM, timeout), its segment files survive
@@ -4342,7 +4349,9 @@ class OptimizedVideoGenerationPipeline(VideoGenerationPipeline):
                 quality_segments, spec_errors = generate_quality_segments(
                     llm_adapter, topic, duration, self.config.aspect_ratio,
                     visual_contracts=pre_contracts or None,
+                    series_context=getattr(self, '_series_context', None),
                 )
+                self._last_publish_metadata = getattr(llm_adapter, "last_publish_metadata", None)
                 
                 if spec_errors:
                     logger.warning(f"⚠️ Spec generation had {len(spec_errors)} errors")

@@ -11,7 +11,7 @@ without touching code:
 
 import os
 import re
-from typing import List
+from typing import List, Optional, Set, Tuple
 
 
 def _parse_csv_env(name: str, default: List[str]) -> List[str]:
@@ -114,6 +114,90 @@ OPENROUTER_FREE_MODELS: List[str] = _parse_csv_env(
         "openrouter/free",
     ],
 )
+
+
+GEMINI_TIMEOUT_MS: int = int(os.getenv("GEMINI_TIMEOUT_MS", "90000"))
+
+_GEMINI_DEAD_MODEL_TOKENS = ("404", "not found", "deprecated")
+_GEMINI_MODEL_WIDE_TOKENS = (
+    "503", "504", "unavailable", "overloaded", "capacity",
+    "high demand", "timeout", "timed out", "deadline",
+)
+_GEMINI_PER_KEY_TOKENS = ("quota", "429", "resource", "rate limit")
+
+
+def classify_gemini_error(exc: Exception) -> str:
+    """Classify a Gemini failure as 'dead_model', 'model_wide', 'per_key', or 'fatal'."""
+    err = str(exc).lower()
+    err_type = type(exc).__name__
+    if any(tok in err for tok in _GEMINI_DEAD_MODEL_TOKENS):
+        return "dead_model"
+    if (
+        any(tok in err for tok in _GEMINI_MODEL_WIDE_TOKENS)
+        or err_type == "ServerError"
+        or "none response" in err
+        or "missing or none text" in err
+    ):
+        return "model_wide"
+    if any(tok in err for tok in _GEMINI_PER_KEY_TOKENS):
+        return "per_key"
+    return "fatal"
+
+
+def choose_next_gemini_target(
+    num_models: int,
+    num_keys: int,
+    cur_model: int,
+    cur_key: int,
+    kind: str,
+    attempted: Set[Tuple[int, int]],
+    dead_models: Set[int],
+    pass_blocked_models: Set[int],
+    start_model: int = 0,
+) -> Optional[Tuple[int, int, bool, str]]:
+    """Select the next (model_idx, key_idx, reset_pass_blocked, reason) or None.
+
+    Policy:
+      - per_key (429/quota): rotate keys on the SAME model first, then advance model.
+      - model_wide (503/timeout/504): skip remaining keys on this model and cycle
+        through the other models first. In the worst case (every live model fails
+        in this pass), switch to the next key and cycle through live models again.
+      - dead_model (404/deprecated): skip permanently across all keys.
+    """
+    if num_models <= 0 or num_keys <= 0:
+        return None
+
+    attempted.add((cur_model, cur_key))
+
+    if kind == "dead_model":
+        dead_models.add(cur_model)
+    elif kind == "model_wide":
+        pass_blocked_models.add(cur_model)
+
+    if kind == "per_key" and cur_model not in dead_models:
+        for step in range(1, num_keys):
+            nk = (cur_key + step) % num_keys
+            if (cur_model, nk) not in attempted:
+                return cur_model, nk, False, "next_key"
+
+    for step in range(1, num_models):
+        nm = (cur_model + step) % num_models
+        if nm in dead_models or nm in pass_blocked_models:
+            continue
+        if (nm, cur_key) not in attempted:
+            reason = "model_first" if kind in ("model_wide", "dead_model") else "next_model"
+            return nm, cur_key, False, reason
+
+    for k_step in range(1, num_keys):
+        nk = (cur_key + k_step) % num_keys
+        for m_step in range(num_models):
+            nm = (start_model + m_step) % num_models
+            if nm in dead_models:
+                continue
+            if (nm, nk) not in attempted:
+                return nm, nk, True, "worst_case_key_cycle"
+
+    return None
 
 
 def load_env_keys(prefix: str, max_numbered: int = 9) -> List[str]:

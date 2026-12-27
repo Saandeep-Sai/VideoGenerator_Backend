@@ -102,112 +102,97 @@ class GeminiClientAdapter:
         return self.gemini_client
     
     def generate(self, prompt: str, temperature: float = 0.7) -> str:
-        """Generate response with key-first-then-model rotation."""
+        """Generate response: model-first on 503/timeout, key-first on 429, worst-case cycle."""
         from google.genai import types
-        import os
         import time
-        
-        timeout_ms = int(os.getenv("GEMINI_TIMEOUT_MS", "90000"))
-        max_attempts = len(self.gemini_models) * max(len(self._clients), 1) * 2
+        from ..model_config import (
+            GEMINI_TIMEOUT_MS,
+            classify_gemini_error,
+            choose_next_gemini_target,
+        )
+
+        num_models = len(self.gemini_models)
+        num_keys = max(len(self._clients), 1)
+        start_model = self.current_model_index % max(num_models, 1)
+        attempted = set()
+        dead_models = set()
+        pass_blocked_models = set()
         last_error = None
-        
-        for attempt in range(max_attempts):
+
+        while len(attempted) < num_models * num_keys:
             model_name = self.gemini_models[self.current_model_index]
             client = self._get_current_client()
-            
+
             try:
                 try:
                     config = types.GenerateContentConfig(
                         temperature=temperature,
                         max_output_tokens=32768,
-                        http_options=types.HttpOptions(timeout=timeout_ms),
+                        http_options=types.HttpOptions(timeout=GEMINI_TIMEOUT_MS),
                     )
                 except (TypeError, AttributeError):
                     config = types.GenerateContentConfig(
                         temperature=temperature,
-                        max_output_tokens=32768
+                        max_output_tokens=32768,
                     )
-                
+
                 response = client.models.generate_content(
                     model=model_name,
                     contents=prompt,
-                    config=config
+                    config=config,
                 )
-                
-                if hasattr(response, 'text') and response.text:
+
+                if hasattr(response, "text") and response.text:
                     return response.text
-                
-                # Handle cases where text is None but candidates exist
-                if hasattr(response, 'candidates') and response.candidates:
+
+                if hasattr(response, "candidates") and response.candidates:
                     for candidate in response.candidates:
-                        if hasattr(candidate, 'content') and candidate.content:
-                            if hasattr(candidate.content, 'parts') and candidate.content.parts:
+                        if hasattr(candidate, "content") and candidate.content:
+                            if hasattr(candidate.content, "parts") and candidate.content.parts:
                                 for part in candidate.content.parts:
-                                    if hasattr(part, 'text') and part.text:
+                                    if hasattr(part, "text") and part.text:
                                         return part.text
-                
+
                 logger.error(f"❌ Could not extract text from Gemini response: {type(response)}")
                 return str(response)
-                
+
             except Exception as e:
                 last_error = e
-                error_str = str(e).lower()
-                
-                is_model_wide_error = (
-                    "503" in error_str or
-                    "504" in error_str or
-                    "unavailable" in error_str or
-                    "overloaded" in error_str or
-                    "capacity" in error_str or
-                    "high demand" in error_str or
-                    "timeout" in error_str or
-                    "timed out" in error_str or
-                    "deadline" in error_str or
-                    "404" in error_str or
-                    "not found" in error_str or
-                    "deprecated" in error_str
-                )
-                is_retryable = is_model_wide_error or (
-                    "quota" in error_str or
-                    "429" in error_str or
-                    "resource" in error_str or
-                    "rate limit" in error_str
-                )
-                
-                if is_retryable:
-                    key_num = self.current_key_index + 1
-                    logger.warning(
-                        f"⚠️ {model_name} on key {key_num}/{len(self._clients)} "
-                        f"failed ({str(e)[:100]})"
-                    )
-                    
-                    # Rotate keys only for per-key quota/rate errors; on model-wide
-                    # 503/timeout/404 errors jump straight to the next model.
-                    if not is_model_wide_error:
-                        next_key = self.current_key_index + 1
-                        if next_key < len(self._clients):
-                            self.current_key_index = next_key
-                            logger.info(f"🔑 Trying next key for same model ({model_name})...")
-                            time.sleep(2)
-                            continue
-                    
-                    # All keys exhausted (or model-wide error) → try next MODEL, reset keys
-                    next_model = self.current_model_index + 1
-                    if next_model < len(self.gemini_models):
-                        self.current_model_index = next_model
-                        self.current_key_index = 0
-                        new_model = self.gemini_models[next_model]
-                        reason = "model-wide error" if is_model_wide_error else "all keys exhausted"
-                        logger.info(f"🔄 {model_name} ({reason}), advancing to {new_model}...")
-                        time.sleep(2)
-                        continue
-                    
-                    # Everything exhausted
-                    raise RuntimeError(f"All {len(self.gemini_models)} models × {len(self._clients)} keys exhausted. Last: {e}")
-                else:
+                kind = classify_gemini_error(e)
+                if kind == "fatal":
                     raise
-        
-        raise RuntimeError(f"All {max_attempts} attempts failed. Last error: {last_error}")
+
+                key_num = self.current_key_index + 1
+                logger.warning(
+                    f"⚠️ {model_name} on key {key_num}/{num_keys} "
+                    f"failed [{kind}] ({str(e)[:100]})"
+                )
+                nxt = choose_next_gemini_target(
+                    num_models=num_models,
+                    num_keys=num_keys,
+                    cur_model=self.current_model_index,
+                    cur_key=self.current_key_index,
+                    kind=kind,
+                    attempted=attempted,
+                    dead_models=dead_models,
+                    pass_blocked_models=pass_blocked_models,
+                    start_model=start_model,
+                )
+                if nxt is None:
+                    break
+                next_model, next_key, reset_pass, reason = nxt
+                if reset_pass:
+                    pass_blocked_models.clear()
+                self.current_model_index = next_model
+                if self._clients:
+                    self.current_key_index = next_key
+                logger.info(
+                    f"🔄 Rotation ({reason}): → {self.gemini_models[next_model]} "
+                    f"(key {next_key + 1}/{num_keys})"
+                )
+                time.sleep(1 if kind in ("model_wide", "dead_model") else 2)
+
+        raise RuntimeError(f"All {num_models} models × {num_keys} keys exhausted. Last: {last_error}")
 
 
 from ..model_config import OPENROUTER_FREE_MODELS
@@ -271,6 +256,7 @@ def generate_quality_segments(
     aspect_ratio: str = "9:16",
     max_retries: int = 2,
     visual_contracts: Optional[List[dict]] = None,
+    series_context: Optional[dict] = None,
 ) -> Tuple[List[QualityNarrationSegment], List[str]]:
     """
     Generate narration segments using the new spec-based approach.
@@ -311,7 +297,9 @@ def generate_quality_segments(
             if visual_contracts:
                 logger.info(f"   🔒 Visual contracts provided: {len(visual_contracts)} contracts")
             specs, gen_errors = spec_generator.generate_specifications(
-                topic, duration, visual_contracts=visual_contracts
+                topic, duration,
+                visual_contracts=visual_contracts,
+                series_context=series_context,
             )
             
             if gen_errors:
@@ -320,6 +308,10 @@ def generate_quality_segments(
             
             if specs:
                 logger.info(f"✅ Successfully generated {len(specs)} specifications")
+                try:
+                    llm_client.last_publish_metadata = getattr(spec_generator, "last_publish_metadata", None)
+                except Exception:
+                    pass
                 break  # Success!
             else:
                 logger.warning(f"⚠️ No specs generated on attempt {attempt + 1}")
