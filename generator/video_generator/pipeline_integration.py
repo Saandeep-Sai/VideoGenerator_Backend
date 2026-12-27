@@ -54,15 +54,18 @@ class GeminiClientAdapter:
                   → Key1+Model2 → Key2+Model2 → Key3+Model2 → ...
     """
     
-    def __init__(self, gemini_client, gemini_models: List[str], current_model_index: int = 0, pipeline=None):
+    def __init__(self, gemini_client, gemini_models: List[str], current_model_index: int = 0, pipeline=None, clients=None, timeout_ms: int = None):
         self.gemini_client = gemini_client
         self.gemini_models = gemini_models
         self._pipeline = pipeline
         self._local_model_index = current_model_index
         self._local_key_index = 0
+        self._timeout_ms = timeout_ms
         
-        # Build client list from pipeline or single client
-        if pipeline and hasattr(pipeline, 'gemini_clients') and pipeline.gemini_clients:
+        # Build client list from explicit clients, pipeline, or single client
+        if clients:
+            self._clients = list(clients)
+        elif pipeline and hasattr(pipeline, 'gemini_clients') and pipeline.gemini_clients:
             self._clients = pipeline.gemini_clients
         else:
             self._clients = [gemini_client] if gemini_client else []
@@ -113,6 +116,7 @@ class GeminiClientAdapter:
 
         num_models = len(self.gemini_models)
         num_keys = max(len(self._clients), 1)
+        req_timeout_ms = self._timeout_ms if self._timeout_ms is not None else GEMINI_TIMEOUT_MS
         start_model = self.current_model_index % max(num_models, 1)
         attempted = set()
         dead_models = set()
@@ -128,7 +132,7 @@ class GeminiClientAdapter:
                     config = types.GenerateContentConfig(
                         temperature=temperature,
                         max_output_tokens=32768,
-                        http_options=types.HttpOptions(timeout=GEMINI_TIMEOUT_MS),
+                        http_options=types.HttpOptions(timeout=req_timeout_ms),
                     )
                 except (TypeError, AttributeError):
                     config = types.GenerateContentConfig(
@@ -247,6 +251,8 @@ class QualityNarrationSegment:
     scene_spec: Optional[SceneSpecification] = None
     # Visual contract — frozen authority from concept visualizer
     visual_contract: Optional[str] = None
+    # Option B: measured post-TTS speaker timeline [{"speaker", "text", "start", "end", "emotion"}]
+    speaker_timeline: Optional[List[Dict[str, Any]]] = None
 
 
 def generate_quality_segments(
@@ -276,10 +282,10 @@ def generate_quality_segments(
     Returns:
         Tuple of (list of QualityNarrationSegment, list of errors)
     """
-    # Configure spec generator
-    # A3: Align with legacy formula (~15s per segment)
+    # Configure spec generator (Option B always uses 4-scene arc when >= 45s)
+    from ..model_config import DIALOGUE_MODE_ENABLED
     config = GenerationConfig(
-        max_scenes=max(3, round(duration / 15)),
+        max_scenes=4 if (DIALOGUE_MODE_ENABLED and duration >= 45) else max(3, round(duration / 15)),
         target_scene_duration=15.0,
         aspect_ratio=aspect_ratio
     )
@@ -300,6 +306,7 @@ def generate_quality_segments(
                 topic, duration,
                 visual_contracts=visual_contracts,
                 series_context=series_context,
+                dialogue_mode=DIALOGUE_MODE_ENABLED,
             )
             
             if gen_errors:
@@ -310,6 +317,7 @@ def generate_quality_segments(
                 logger.info(f"✅ Successfully generated {len(specs)} specifications")
                 try:
                     llm_client.last_publish_metadata = getattr(spec_generator, "last_publish_metadata", None)
+                    llm_client.last_video_context = getattr(spec_generator, "last_video_context", None)
                 except Exception:
                     pass
                 break  # Success!
@@ -384,10 +392,12 @@ def generate_quality_segments(
     
     logger.info(f"✅ Generated {len(segments)} quality segments with specs")
     
-    # Log quality scores
+    # Log quality scores & soft warnings (warnings NEVER reject creative specs)
     for i, spec in enumerate(valid_specs):
-        score = validator.get_quality_score(spec)
-        logger.info(f"   Scene {i+1}: Quality Score = {score:.2f}")
+        report = validator.inspect_single(spec)
+        logger.info(f"   Scene {i+1}: Quality Score = {report.score:.2f} (valid={report.valid}, warnings={len(report.warnings)})")
+        for w in report.warnings[:3]:
+            logger.info(f"      ℹ️ Soft warning: {w}")
     
     return segments, all_errors
 

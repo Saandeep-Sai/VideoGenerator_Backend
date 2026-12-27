@@ -42,62 +42,78 @@ TOTAL_SLOTS = len(PLAN_DAYS) * SLOTS_PER_DAY  # 24
 # PLAN GENERATION
 # ═══════════════════════════════════════════════════════════════
 
-WEEKLY_PLAN_PROMPT = """You are a YouTube Shorts content strategist for "Code Tapasya", a programming education channel.
+WEEKLY_PLAN_PROMPT = """You are the senior content strategist for Code Tapasya, an educational technology content brand.
 
-Create a structured weekly content plan for 24 short videos (Monday to Saturday, 4 per day).
+Your responsibility is to design a coherent weekly learning schedule consisting of 24 short-form educational videos, Monday through Saturday, four videos per day.
 
-RULES:
-1. Pick 4-8 broad programming/tech topics for the week.
-2. Break each topic into sequential PARTS (default ~4 parts, but adjust based on topic depth — simpler topics can be 2-3 parts, complex topics can be 5-6 parts).
-3. Total parts across ALL topics MUST equal exactly 24.
-4. Each part builds on the previous — progressive learning within a series.
-5. Assign parts to days so that a single topic spans 1-2 consecutive days maximum.
-6. For EACH part, write a specific 2-sentence outline of WHAT to cover and HOW it connects to the previous part.
-7. Parts of the same topic MUST be scheduled in order (Part 1 before Part 2, etc.) and on the same or consecutive days.
-8. Every video is part of a series. Only use standalone (1-part) topics if slots remain after all series are planned.
+PRIMARY OBJECTIVE:
+Build a content schedule that maximizes educational value, audience retention, topic diversity, and long-term learning progression.
+
+CONTENT STRATEGY:
+
+1. Select 4-8 broad technical subject areas for the week.
+2. Organize related videos into logical learning series.
+3. Determine the appropriate number of parts based on actual topic complexity.
+4. Every part must introduce new knowledge while building on previous concepts.
+5. Avoid repeating the same concept using slightly different titles.
+6. Balance foundational programming, software engineering, AI/ML, systems, cybersecurity, development tools, and emerging technologies.
+7. Include practical demonstrations, conceptual explanations, technical deep dives, comparisons, and debugging lessons.
+8. Ensure that the complete weekly schedule contains exactly 24 videos.
+9. Distribute difficult and introductory topics throughout the week.
+10. Do not force a topic into multiple parts when one video is sufficient.
+
+TOPIC QUALITY:
+
+Every video must have:
+- A specific learning outcome.
+- A clearly defined target audience.
+- A meaningful reason to exist.
+- A distinct angle or demonstration.
+- A logical connection to its series, if applicable.
+
+Avoid generic titles such as "Introduction to Python".
+Prefer specific, curiosity-driven topics without misleading clickbait.
+
+For current technology topics, do not invent claims about popularity or trends. Use supplied current trend research when available.
+
+SERIES CONTINUITY:
+
+- Schedule parts in the correct order.
+- Keep connected parts on the same or consecutive days where practical.
+- Include prerequisite concepts from previous parts.
+- Identify what the next part should teach.
+- Do not make Part 2 repeat Part 1.
 
 {exclusion_text}
 
 {performance_text}
 
-OUTPUT FORMAT — Return ONLY valid JSON, no markdown:
+OUTPUT:
+Return ONLY valid JSON, no markdown:
 {{
   "topics": [
     {{
-      "topic_id": "snake_case_id",
-      "title": "Human Readable Topic Title",
-      "total_parts": 4,
+      "topic_id": "unique_snake_case_id",
+      "title": "Series title",
+      "total_parts": 3,
       "parts": [
         {{
           "part_number": 1,
-          "subtitle": "Short subtitle for this part",
-          "outline": "2-sentence outline. What to cover and how it connects to previous part.",
+          "subtitle": "Specific video title",
+          "outline": "What the viewer learns, how it is demonstrated, and how it connects to the series.",
+          "learning_objective": "Measurable learning outcome",
+          "audience_level": "beginner|intermediate|advanced",
           "scheduled_day": "monday",
           "scheduled_slot": 1
-        }},
-        {{
-          "part_number": 2,
-          "subtitle": "Next part subtitle",
-          "outline": "2-sentence outline referencing Part 1 concepts.",
-          "scheduled_day": "monday",
-          "scheduled_slot": 2
         }}
       ]
     }}
   ]
 }}
 
-SLOT ASSIGNMENT:
-- monday slots: 1, 2, 3, 4
-- tuesday slots: 1, 2, 3, 4
-- wednesday slots: 1, 2, 3, 4
-- thursday slots: 1, 2, 3, 4
-- friday slots: 1, 2, 3, 4
-- saturday slots: 1, 2, 3, 4
+All 24 (day, slot) combinations must be unique and populated (monday-saturday, slots 1-4).
 
-Each (day, slot) pair must be unique. Fill all 24 slots.
-
-Generate the weekly plan now:"""
+Generate the weekly plan."""
 
 
 def _load_exclusion_context() -> str:
@@ -165,15 +181,20 @@ def generate_weekly_plan(dry_run: bool = False) -> Optional[Dict]:
         logger.error("google-genai not installed. Install it with: pip install -U google-genai")
         return None
 
-    api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key:
+    from generator.model_config import (
+        GEMINI_MODELS,
+        GEMINI_TIMEOUT_MS,
+        choose_next_gemini_target,
+        classify_gemini_error,
+        load_env_keys,
+    )
+
+    api_keys = load_env_keys("GEMINI_API_KEY")
+    if not api_keys:
         logger.error("GEMINI_API_KEY not set")
         return None
 
-    # New Google GenAI SDK client.
-    # The API key is passed directly to the client instead of using
-    # the legacy genai.configure() pattern.
-    client = genai.Client(api_key=api_key)
+    clients = [genai.Client(api_key=k) for k in api_keys]
 
     exclusion_text = _load_exclusion_context()
     performance_text = _load_performance_context()
@@ -199,21 +220,38 @@ def generate_weekly_plan(dry_run: bool = False) -> Optional[Dict]:
     logger.info(f"   Monday: {week_start.strftime('%Y-%m-%d')}")
     logger.info(f"   Saturday: {week_end.strftime('%Y-%m-%d')}")
 
-    # Call Gemini (centralized active model roster)
-    from generator.model_config import GEMINI_MODELS
+    # Call Gemini with unified rotation: 503/timeout -> keep key, rotate model; 429/quota -> keep model, rotate key
     models_to_try = list(GEMINI_MODELS)
     plan_data = None
+    num_models = len(models_to_try)
+    num_keys = max(len(clients), 1)
+    cur_model = 0
+    cur_key = 0
+    attempted = set()
+    dead_models = set()
+    pass_blocked_models = set()
 
-    for model_name in models_to_try:
+    while len(attempted) < num_models * num_keys:
+        model_name = models_to_try[cur_model]
+        client = clients[cur_key]
         try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config=types.GenerateContentConfig(
+            try:
+                cfg = types.GenerateContentConfig(
                     temperature=0.7,
                     max_output_tokens=4096,
                     response_mime_type="application/json",
-                ),
+                    http_options=types.HttpOptions(timeout=GEMINI_TIMEOUT_MS),
+                )
+            except (TypeError, AttributeError):
+                cfg = types.GenerateContentConfig(
+                    temperature=0.7,
+                    max_output_tokens=4096,
+                    response_mime_type="application/json",
+                )
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=cfg,
             )
 
             raw = (response.text or "").strip()
@@ -231,8 +269,32 @@ def generate_weekly_plan(dry_run: bool = False) -> Optional[Dict]:
 
             break
         except Exception as e:
-            logger.warning(f"Model {model_name} failed: {e}")
-            continue
+            kind = classify_gemini_error(e)
+            logger.warning(
+                f"Model {model_name} on key {cur_key+1}/{num_keys} failed [{kind}]: {e}"
+            )
+            if kind == "fatal":
+                # Keep weekly planner resilient to JSON parse glitches by advancing model on same key
+                kind = "model_wide"
+            nxt = choose_next_gemini_target(
+                num_models=num_models,
+                num_keys=num_keys,
+                cur_model=cur_model,
+                cur_key=cur_key,
+                kind=kind,
+                attempted=attempted,
+                dead_models=dead_models,
+                pass_blocked_models=pass_blocked_models,
+                start_model=0,
+            )
+            if nxt is None:
+                break
+            cur_model, cur_key, reset_pass, reason = nxt
+            if reset_pass:
+                pass_blocked_models.clear()
+            logger.info(
+                f"🔄 Rotation ({reason}): → {models_to_try[cur_model]} (key {cur_key+1}/{num_keys})"
+            )
 
     if not plan_data:
         logger.error("All Gemini models failed to generate plan")

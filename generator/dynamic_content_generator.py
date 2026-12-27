@@ -7,9 +7,10 @@ import logging
 import random
 import json
 import os
+import re
 from pathlib import Path
 from datetime import datetime, timedelta
-from typing import Dict, List, Tuple, Optional, Set
+from typing import Any, Dict, List, Tuple, Optional, Set
 
 logger = logging.getLogger(__name__)
 
@@ -221,43 +222,37 @@ IMPORTANT - DO NOT generate any topic similar to these recently used topics:
 Generate something COMPLETELY DIFFERENT from the above list!
 """
         
-        prompt = f"""Generate ONE trending technical topic that would perform well on YouTube Shorts.
+        prompt = f"""You are a technical education content researcher.
 
-REQUIREMENTS:
-- Must be technical/programming related
-- Should be searchable and have high demand
-- Perfect for 45-60 second explanation
-- Trending in 2024/2025
-- Beginner to intermediate level
-- MUST BE UNIQUE - not a repeat of common topics
+Generate one original programming or technology topic suitable for a 45-60 second educational video.
+
+The topic must:
+- Teach a specific technical concept.
+- Have a clear demonstration or explanation.
+- Be understandable within the available duration.
+- Offer a strong curiosity angle.
+- Avoid repeating previously published topics.
+- Be technically meaningful, not merely a popular buzzword.
+- Be appropriate for the target audience.
+
+Consider:
+- Programming language internals.
+- AI and machine learning.
+- Computer science fundamentals.
+- Software architecture.
+- Networking.
+- Cybersecurity.
+- Cloud computing.
+- Developer tools.
+- Algorithms and data structures.
+- Practical engineering misconceptions.
+
+Use supplied trend research if available. Do not fabricate current popularity or trend claims.
+
+Excluded topics:
 {exclusion_text}
-FOCUS AREAS (pick one):
-- AI/Machine Learning basics
-- Web Development trends
-- Programming languages
-- Cloud computing
-- Cybersecurity
-- Data Science
-- Mobile development
-- DevOps tools
-- Software engineering concepts
-- Tech career advice
-- New frameworks and tools
-- Programming tips and tricks
-- Code optimization
-- Developer productivity
 
-OUTPUT FORMAT:
-Just return the topic title, nothing else. Make it specific and unique!
-
-GOOD UNIQUE EXAMPLES:
-"Why Senior Devs Love TypeScript Enums"
-"The One Python Trick Nobody Teaches"
-"How Netflix Handles Millions of Users"
-"Why Your API is Slower Than It Should Be"
-"The CSS Property That Changed My Life"
-
-Generate ONE unique topic now:"""
+Return ONLY the topic title."""
 
         max_attempts = 5
         for attempt in range(max_attempts):
@@ -345,53 +340,57 @@ SERIES INFO (MANDATORY — title MUST reflect this):
 - Do NOT generate a standalone title — this is part of a series!
 """
 
-        prompt = f"""Generate YouTube Shorts metadata for this topic: "{topic}"
+        prompt = f"""You are a professional educational content copywriter and YouTube Shorts metadata strategist.
 
-The video is {duration} seconds long and explains {topic} in a fun, friendly way - like a friend teaching a friend!
+Generate metadata for a technical educational video.
+
+TOPIC:
+{topic}
+
+DURATION:
+{duration}
+
+SERIES CONTEXT:
 {series_context}
-Generate:
-1. TITLE (under 100 chars, catchy, includes #Shorts)
-2. DESCRIPTION (fun, engaging, includes hashtags, credits "Code Tapasya")
-3. TAGS (10-15 relevant tags for YouTube algorithm)
 
-TITLE REQUIREMENTS:
-- Under 100 characters
-- Include #Shorts
-- Catchy and fun - NOT boring/academic
-- Use casual language when possible
-{f'- MUST include "Part {part_number}" or "Day {part_number}" in the title since this is a series!' if part_number else ''}\
-{f'- Good examples: "{topic} Part {part_number} 🔥 #Shorts", "Day {part_number}: {subtitle or topic} 💡 #Shorts"' if part_number else f'- Good examples: "Wait, THIS is How APIs Work?! 🤯 #Shorts", "I Learned {topic} in 60 Seconds! #Shorts"'}
-- Bad examples: "Introduction to {topic}" (boring), "Understanding {topic}" (too formal)
+OBJECTIVE:
+Create accurate, searchable, curiosity-driven metadata that accurately represents the actual video.
 
-DESCRIPTION REQUIREMENTS:
-- Friendly, conversational tone
-- Include relevant hashtags
-- Credit "Code Tapasya" with a fun shoutout
-- Encourage comments/engagement
-- Use emojis for visual appeal
-{f'- Mention this is Part {part_number}/{total_parts} of the series' if part_number else ''}
+TITLE:
+- Under 100 characters.
+- Include #Shorts where appropriate.
+- Communicate the actual topic.
+- Create curiosity without misleading the viewer.
+- Avoid generic titles.
+- Do not promise something the video does not demonstrate.
 
-Example good description:
-"Ever wondered how {topic} actually works? I got you! 💡 This quick breakdown makes it SO much easier to understand.
+DESCRIPTION:
+- 2-4 concise paragraphs or short lines.
+- Explain what the viewer will learn.
+- Mention Code Tapasya naturally.
+- Encourage meaningful comments.
+- Use relevant hashtags.
+- Avoid exaggerated marketing language.
 
-Drop a 🔥 if this helped you!
+TAGS:
+- Provide 10-15 relevant tags.
+- Mix broad and topic-specific terms.
+- Avoid unrelated trending keywords.
 
-Huge thanks to Code Tapasya for the awesome content! 🙌
+INSTAGRAM HASHTAGS:
+- Provide 10-15 relevant hashtags.
+- Prioritize topic relevance over quantity.
 
-#Programming #Coding #LearnToCode #Developer #TechTips"
+Do not invent claims about the video.
 
-TAGS REQUIREMENTS:
-- 10-15 tags
-- Mix of broad and specific terms
-- Include: programming, coding, tutorial, shorts
-- Add topic-specific tags
+Return valid JSON only, no markdown:
 
-OUTPUT FORMAT:
-TITLE: [your title here]
-DESCRIPTION: [your description here]
-TAGS: tag1,tag2,tag3,tag4,tag5,tag6,tag7,tag8,tag9,tag10
-
-Generate the metadata now:"""
+{{
+  "title": "",
+  "description": "",
+  "tags": [],
+  "hashtags": []
+}}"""
 
         try:
             # Call Gemini with model rotation
@@ -424,49 +423,86 @@ Generate the metadata now:"""
             # Fallback metadata
             return self._generate_fallback_metadata(topic, duration, part_number, total_parts, subtitle)
     
-    def _parse_metadata_response(self, content: str, topic: str) -> Dict[str, str]:
-        """Parse Gemini response into structured metadata"""
-        
-        lines = content.split('\n')
-        metadata = {
+    def _parse_metadata_response(self, content: str, topic: str) -> Dict[str, Any]:
+        """Parse Gemini metadata response (JSON primary, legacy TITLE:/DESCRIPTION:/TAGS: fallback)."""
+        metadata: Dict[str, Any] = {
             'title': '',
             'description': '',
-            'tags': []
+            'tags': [],
+            'hashtags': [],
         }
-        
-        current_section = None
-        
-        for line in lines:
-            line = line.strip()
-            
-            if line.startswith('TITLE:'):
-                metadata['title'] = line.replace('TITLE:', '').strip()
-                current_section = 'title'
-            elif line.startswith('DESCRIPTION:'):
-                metadata['description'] = line.replace('DESCRIPTION:', '').strip()
-                current_section = 'description'
-            elif line.startswith('TAGS:'):
-                tags_str = line.replace('TAGS:', '').strip()
-                metadata['tags'] = [tag.strip() for tag in tags_str.split(',') if tag.strip()]
-                current_section = 'tags'
-            elif current_section == 'description' and line and not line.startswith(('TITLE:', 'TAGS:')):
-                # Multi-line description
-                metadata['description'] += ' ' + line
-        
+
+        # Primary: parse JSON object (stripping optional markdown fences)
+        raw = (content or "").strip()
+        json_candidate = raw
+        if raw.startswith("```"):
+            json_candidate = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE | re.DOTALL).strip()
+        start_obj = json_candidate.find("{")
+        end_obj = json_candidate.rfind("}")
+        parsed_json = None
+        if start_obj != -1 and end_obj > start_obj:
+            try:
+                parsed = json.loads(json_candidate[start_obj:end_obj + 1])
+                if isinstance(parsed, dict):
+                    parsed_json = parsed
+            except json.JSONDecodeError:
+                parsed_json = None
+
+        if parsed_json is not None:
+            metadata['title'] = str(parsed_json.get('title') or '').strip()
+            metadata['description'] = str(parsed_json.get('description') or '').strip()
+            raw_tags = parsed_json.get('tags')
+            if isinstance(raw_tags, list):
+                metadata['tags'] = [str(t).strip().lstrip('#') for t in raw_tags if str(t).strip()]
+            elif isinstance(raw_tags, str):
+                metadata['tags'] = [t.strip().lstrip('#') for t in raw_tags.split(',') if t.strip()]
+            raw_hashtags = parsed_json.get('hashtags')
+            if isinstance(raw_hashtags, list):
+                metadata['hashtags'] = [
+                    (str(h).strip() if str(h).strip().startswith('#') else f"#{str(h).strip()}")
+                    for h in raw_hashtags if str(h).strip()
+                ]
+            elif isinstance(raw_hashtags, str):
+                metadata['hashtags'] = [
+                    (h.strip() if h.strip().startswith('#') else f"#{h.strip()}")
+                    for h in raw_hashtags.replace(',', ' ').split() if h.strip()
+                ]
+        else:
+            # Fallback: legacy TITLE:/DESCRIPTION:/TAGS: line format
+            lines = raw.split('\n')
+            current_section = None
+            for line in lines:
+                line = line.strip()
+                if line.startswith('TITLE:'):
+                    metadata['title'] = line.replace('TITLE:', '').strip()
+                    current_section = 'title'
+                elif line.startswith('DESCRIPTION:'):
+                    metadata['description'] = line.replace('DESCRIPTION:', '').strip()
+                    current_section = 'description'
+                elif line.startswith('TAGS:'):
+                    tags_str = line.replace('TAGS:', '').strip()
+                    metadata['tags'] = [tag.strip() for tag in tags_str.split(',') if tag.strip()]
+                    current_section = 'tags'
+                elif current_section == 'description' and line and not line.startswith(('TITLE:', 'TAGS:')):
+                    metadata['description'] += ' ' + line
+
         # Validate and clean
         if not metadata['title']:
             metadata['title'] = f"Learn {topic} in 60 Seconds! #Shorts"
-        
+
         if not metadata['description']:
             metadata['description'] = f"Quick tutorial on {topic}! Perfect for developers on the go. Thanks to Code Tapasya! #Programming #Coding #Tutorial"
-        
+
         if not metadata['tags']:
             metadata['tags'] = ['programming', 'coding', 'tutorial', 'shorts', 'education', 'tech', 'developer']
-        
+
+        if not metadata['hashtags']:
+            metadata['hashtags'] = ['#programming', '#coding', '#tutorial', '#shorts', '#developer']
+
         # Ensure title is under 100 chars
         if len(metadata['title']) > 100:
             metadata['title'] = metadata['title'][:97] + "..."
-        
+
         logger.info(f"📋 Parsed metadata - Title: {metadata['title'][:50]}...")
         return metadata
     

@@ -21,7 +21,7 @@ distro==1.9.0
 Django==5.2.4
 django-cors-headers==4.7.0
 djangorestframework==3.16.0
-edge-tts==7.0.2
+edge-tts>=7.2.3
 faster-whisper==1.2.1
 filelock==3.18.0
 firebase_admin==7.0.0

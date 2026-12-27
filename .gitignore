@@ -16,6 +16,7 @@ youtube_shorts.history.json
 generator/video_generator/__pycache__/optimized_video_generator.cpython-311.pyc
 
 test_quality/
+kokoro-tts/
 
 # Python bytecode
 __pycache__/

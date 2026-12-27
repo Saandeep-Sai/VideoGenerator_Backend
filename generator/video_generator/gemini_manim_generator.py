@@ -381,26 +381,28 @@ UP, DOWN, LEFT, RIGHT, ORIGIN, UL, UR, DL, DR, PI, TAU
 # GENERATION PROMPT
 # ═════════════════════════════════════════════════════════════════════
 
-GEMINI_MANIM_PROMPT = """You are an elite Manim animation engineer creating a cinematic educational YouTube Short segment.
+GEMINI_MANIM_PROMPT = """You are an expert Manim v0.19.0 animation engineer.
 
-## YOUR TASK
-Write a complete, executable Manim Python script that VISUALLY DEPICTS the narration.
-You have FULL CREATIVE FREEDOM. Make it visually compelling, educational, and alive.
+Generate one complete, executable Manim script for the supplied segment.
+Your responsibility is to faithfully implement the supplied scene direction and narration — do not redesign the educational concept.
 
-## SEGMENT INFO
+SEGMENT:
 - Class name: Segment{index:03d}
-- Duration: {duration:.2f} seconds (EXACT — your animations must fill this time)
+- Duration: {duration:.2f} seconds
 - Aspect ratio: {aspect_ratio}
-- Frame: {frame_width}×{frame_height} units
+- Frame: {frame_width} x {frame_height} units
 
-## NARRATION
+NARRATION:
 "{narration}"
 
-## SCENE DIRECTION
+SCENE SPECIFICATION:
 {scene_direction}
 
-## VISUAL INTENT
+VISUAL INTENT:
 {visual_intent}
+
+DIALOGUE DIRECTION:
+{dialogue_visual_direction}
 
 {safe_api_reference}
 
@@ -408,69 +410,47 @@ You have FULL CREATIVE FREEDOM. Make it visually compelling, educational, and al
 
 {blueprint_guidance}
 
-## SPATIAL SAFETY BOUNDS (CRITICAL FOR {aspect_ratio})
-- Horizontal: LEFT*{safe_x} to RIGHT*{safe_x} (total usable width: {safe_x}*2 units)
-- Vertical: UP*{safe_y} to DOWN*{safe_y} (total usable height: {safe_y}*2 units)
-- All Text objects MUST use: .scale_to_fit_width(config.frame_width * {width_factor})
-  or set font_size ≤ {max_font}
+## SPATIAL SAFETY BOUNDS ({aspect_ratio})
+- Horizontal: LEFT*{safe_x} to RIGHT*{safe_x}
+- Vertical: UP*{safe_y} to DOWN*{safe_y}
+- Fit wide labels inside their actual container or `config.frame_width * {width_factor}` (font_size <= {max_font}).
 
+LAYOUT:
 {layout_guidance}
 
-## ASPECT RATIO CONFIG (MUST appear right after imports)
+## ASPECT RATIO CONFIGURATION (MUST appear immediately after imports)
 config.frame_width = {frame_width}
 config.frame_height = {frame_height}
 config.pixel_width = {pixel_width}
 config.pixel_height = {pixel_height}
 
-## CREATIVE GUIDELINES
-1. Animate PROCESSES — things should move, transform, interact
-2. Use motion to convey meaning: sorting → elements swap, networks → signals propagate
-3. Camera movement (self.play(self.camera.frame.animate...)) every 6-8s keeps it cinematic
-4. One focus object at a time — guide the viewer's eye
-5. Prefer Transform/ReplacementTransform over FadeIn/FadeOut
-6. No static screen longer than 1.5 seconds
-7. Labels/text should be brief annotations, NOT the main content
-8. Process visualization > labeled diagrams
-9. End with self.wait() to fill remaining duration exactly
+{creative_guidelines}
 
-## FINAL SEGMENT SIGN-OFF
-If this is the LAST segment (OUTRO), the narration should end with a friendly, casual goodbye:
-- "That's it! Thanks for watching, don't forget to subscribe to Code Tapasya!"
-- "That's all for now! Meet you again — like and subscribe to Code Tapasya!"
-- "Pretty cool, right? Catch you next time — subscribe to Code Tapasya!"
-Keep it warm and human, like saying bye to a friend.
+## IMPLEMENTATION & TIMING REQUIREMENTS
+1. Use Manim Community v0.19.0 and only supported APIs from the supplied reference.
+2. Preserve the approved composition, visual hierarchy, and technical correctness.
+3. Animate only when it communicates meaning; intentional static intervals are valid.
+4. Keep text and mathematics readable; avoid clipping and overlapping objects.
+5. Respect narration synchronization and keep the complete timeline within {duration:.2f} seconds.
+6. Calculate all `self.play(..., run_time=X)` + `self.wait(Y)` accurately (never stretch animations unnaturally or hide broken math with a huge trailing wait).
 
-## STABILITY GUIDELINES
-- Prefer well-known Manim patterns. Avoid experimental APIs.
-- Always check that objects exist before transforming them.
-- Use try/except around complex animations if needed.
-- VGroup elements before bulk operations.
-- Duration math: sum of all self.play(... run_time=X) + self.wait(Y) = {duration:.2f}s
-
-## OUTPUT
-Return ONLY the Python code. No markdown, no explanation.
+## FINAL OUTPUT
+Return ONLY the complete Python script.
 Start with: from manim import *
+No markdown, no explanations, no placeholders, no omitted sections.
 """
 
 # ═════════════════════════════════════════════════════════════════════
 # ERROR CORRECTION PROMPT  
 # ═════════════════════════════════════════════════════════════════════
 
-ERROR_CORRECTION_PROMPT = """Fix this Manim script. It crashed during rendering.
+ERROR_CORRECTION_PROMPT = """You are a senior Manim v0.19.0 debugging engineer. Repair the supplied script after a rendering failure.
 
 ## RULES
-- Fix ONLY the error. Do NOT redesign the animation.
-- Preserve ALL creative intent, visual elements, and timing.
-- Fix syntax errors, API errors, import errors, positioning errors.
-- Do NOT remove animations to "simplify". Fix them instead.
-- Do NOT change the class name or duration.
-- Duration must remain: {duration:.2f}s
-
-## 🚨 CRITICAL TEXT OVERLAP PREVENTION
-1. ALL Text/MarkupText MUST have .scale_to_fit_width(config.frame_width * 0.55)
-2. Font size limits: Title=28px MAX, Body=22px MAX
-3. Minimum buff=1.5 spacing between elements
-4. Use .next_to(other, DOWN, buff=1.5) for vertical stacking
+- Identify the actual cause and apply the smallest possible fix.
+- Preserve visual composition, animation intent, technical meaning, object identities, narration sync, class name, and duration ({duration:.2f}s).
+- Do NOT rewrite working code, remove animations to simplify, or impose arbitrary universal font-size/spacing rules.
+- If a requested operation genuinely cannot be implemented, report the limitation in a brief code comment rather than silently deleting it.
 
 ## ERROR MESSAGE
 {error}
@@ -478,7 +458,7 @@ ERROR_CORRECTION_PROMPT = """Fix this Manim script. It crashed during rendering.
 ## BROKEN SCRIPT
 {script}
 
-Return ONLY the corrected Python code. No markdown, no explanation.
+Return ONLY the corrected Python code. No markdown, no explanation, no code fences.
 Start with: from manim import *
 """
 
@@ -486,18 +466,13 @@ Start with: from manim import *
 # MINIMAL REPAIR PROMPT (last resort — more conservative)  
 # ═════════════════════════════════════════════════════════════════════
 
-MINIMAL_REPAIR_PROMPT = """This Manim script keeps failing. Apply MINIMAL fixes.
+MINIMAL_REPAIR_PROMPT = """This Manim v0.19.0 script keeps failing. Apply a surgical, minimal fix.
 
 ## CONSTRAINTS
-- Fix ONLY the specific line/API causing the crash
-- Keep all working animations intact
-- If an animation is unfixable, comment it out and add self.wait() to fill the time
+- Fix ONLY the specific cause of failure; preserve all working animations and layout.
+- Do NOT impose arbitrary universal font sizes or spacing rules.
 - Class name: Segment{index:03d}
-- Duration: {duration:.2f}s (MUST be preserved)
-
-## 🚨 TEXT RULES (MANDATORY)
-- ALL Text: .scale_to_fit_width(config.frame_width * 0.55)
-- ALL elements: minimum buff=1.5 spacing
+- Duration: {duration:.2f}s (MUST be preserved accurately)
 
 ## ERROR
 {error}
@@ -505,7 +480,8 @@ MINIMAL_REPAIR_PROMPT = """This Manim script keeps failing. Apply MINIMAL fixes.
 ## SCRIPT
 {script}
 
-Return ONLY corrected Python code. No markdown.
+Return ONLY corrected Python code. No markdown, no code fences.
+Start with: from manim import *
 """
 
 # ═════════════════════════════════════════════════════════════════════
@@ -630,7 +606,37 @@ def validate_script_static(script: str) -> StaticValidationResult:
 # SCRIPT GENERATION
 # ═════════════════════════════════════════════════════════════════════
 
-def _build_scene_direction_text(scene_spec, visual_contract: dict = None) -> str:
+DIALOGUE_VISUAL_DIRECTION = """
+## VISUAL DIRECTION — AUTHORITATIVE CREATIVE CONTRACT
+
+You are implementing an already-designed educational visual experience.
+The supplied scene specification is the source of truth for learning objective, technical meaning, visual concept, composition, hierarchy, continuity, character behavior, camera direction, animation intent, and narration synchronization.
+
+### 1. Creative Interpretation & Visual Hierarchy
+- Interpret each scene according to its actual subject; do NOT impose a universal template.
+- Do NOT automatically introduce code editors, speaker HUDs, equalizers, progress bars, cards, node diagrams, arrows, particles, character reactions, watermarks, or brand badges unless they fit the approved creative direction.
+- Maintain clear hierarchy (primary focus -> supporting explanation -> secondary context -> optional atmosphere) with readable typography, strong contrast, balanced spacing, and safe margins.
+
+### 2. Event Decisions, Camera & Continuity
+- Every animation must communicate meaning. Creation, revelation, movement, transformation, replacement, connection, highlighting, scaling, rotation, focus, removal, persistence, and intentional stillness are all valid.
+- Static intervals and a static camera are valid, high-quality outcomes — never animate unrelated objects or add camera moves just to avoid stillness.
+- If multiple speakers are used, reflect speaker identity only when it improves clarity (indicator, reaction, gesture, pointer, or alternating focus); persistent HUDs and equalizers are optional, not mandatory.
+- Preserve relevant objects, identities, positions, states, and color meaning across scenes (recreate deterministically across independent Manim render processes).
+
+### 3. Topic-Specific Fit & Optional Patterns
+- Code concepts -> source code, execution traces, references, memory relationships; when rendering an editor card, build lines with `Text(..., font="Monospace")` instead of `Code()`, keep highlight bars strictly inside card width (`width=card_w - 0.36`, centered behind text), auto-size pills around text, and leave vertical breathing room (`buff >= 0.40`) between stacked cards.
+- Algorithms/networking/AI-ML/architecture -> state transitions, graphs, packet timelines, equations, tensors, layers, gradients, or architecture flows as suited to the concept.
+- If a requested visual effect is unsupported in plain Manim `Scene`, preserve its intent in a comment and do not silently swap it for an unrelated animation.
+
+### 4. Non-Negotiable Technical & Caption Safety Guards (Manim v0.19.0)
+- **Bottom 28% (`y < -3.4` in 9:16) strictly EMPTY** for burned karaoke captions; never fade the ending to black.
+- **NEVER** call `self.camera.frame` (plain `Scene` has no camera frame!).
+- **NEVER** use `color=TRANSPARENT` (`TRANSPARENT` does not exist in Manim — use `stroke_opacity=0` / `fill_opacity=0`).
+- **NEVER** use `Transform()` or `ReplacementTransform()` on multi-character `Text`/code (scrambles letters) — use `FadeOut` + `AddTextLetterByLetter` or `FadeIn`.
+"""
+
+
+def _build_scene_direction_text(scene_spec, visual_contract: dict = None, speaker_timeline: list = None) -> str:
     """
     Convert a SceneSpecification into a rich text description for the LLM prompt.
     Extracts the creative intent without forcing templates.
@@ -640,13 +646,72 @@ def _build_scene_direction_text(scene_spec, visual_contract: dict = None) -> str
     if scene_spec is None:
         return "Create an engaging educational animation."
     
-    # Concept
+    # Video-level creative context (optional shared envelope)
+    vctx = getattr(scene_spec, 'video_context', None)
+    if isinstance(vctx, dict) and vctx:
+        vc_lines = []
+        for k in ("learning_objective", "audience_level", "story_mode", "visual_style", "creative_direction"):
+            val = vctx.get(k)
+            if val:
+                vc_lines.append(f"  {k}: {val}")
+        if vc_lines:
+            parts.append("Video creative context:\n" + "\n".join(vc_lines))
+
+    # Concept (fix: Concept uses idea / pedagogical_goal / prerequisite_concepts, NOT core_idea)
     if hasattr(scene_spec, 'concept') and scene_spec.concept:
         c = scene_spec.concept
-        if hasattr(c, 'core_idea') and c.core_idea:
-            parts.append(f"Core idea: {c.core_idea}")
+        idea = getattr(c, 'idea', None) or getattr(c, 'core_idea', None)
+        goal = getattr(c, 'pedagogical_goal', None)
+        if idea:
+            parts.append(f"Core idea: {idea}")
+        if goal:
+            parts.append(f"Pedagogical goal: {goal}")
+        prereqs = getattr(c, 'prerequisite_concepts', None)
+        if prereqs:
+            parts.append(f"Prerequisites: {', '.join(str(p) for p in prereqs)}")
         if hasattr(c, 'emotional_arc') and c.emotional_arc:
             parts.append(f"Emotional arc: {c.emotional_arc}")
+
+    # Rich scene-level creative direction (all optional)
+    for attr, label in (
+        ("scene_purpose", "Scene purpose"),
+        ("narrative_intent", "Narrative intent"),
+        ("visual_concept", "Visual concept"),
+        ("visual_description", "Visual description"),
+        ("camera_direction", "Camera direction"),
+        ("interaction_design", "Interaction design"),
+        ("animation_choreography", "Animation choreography"),
+        ("transition", "Transition"),
+        ("continuity_in", "Continuity in"),
+        ("continuity_out", "Continuity out"),
+    ):
+        val = getattr(scene_spec, attr, None)
+        if val:
+            parts.append(f"{label}: {val}")
+    comp = getattr(scene_spec, 'composition', None)
+    if comp:
+        parts.append(f"Composition: {json.dumps(comp, ensure_ascii=False) if isinstance(comp, (dict, list)) else comp}")
+    vh = getattr(scene_spec, 'visual_hierarchy', None)
+    if vh:
+        parts.append("Visual hierarchy: " + " > ".join(str(x) for x in vh))
+    char_acts = getattr(scene_spec, 'character_actions', None)
+    if char_acts:
+        parts.append(f"Character actions: {json.dumps(char_acts, ensure_ascii=False)}")
+    tech_reqs = getattr(scene_spec, 'technical_accuracy_requirements', None)
+    if tech_reqs:
+        parts.append("Technical accuracy invariants:\n" + "\n".join(f"  - {r}" for r in tech_reqs))
+    ext_events = getattr(scene_spec, 'extension_events', None)
+    if ext_events:
+        ev_lines = []
+        for ev in ext_events:
+            if isinstance(ev, dict):
+                ev_type = ev.get("event_type") or ev.get("type") or "custom"
+                ev_desc = ev.get("description") or json.dumps(ev, ensure_ascii=False)
+                ev_cue = ev.get("timing_cue") or ""
+                ev_lines.append(f"  - [{ev_type}] {ev_desc}" + (f" (cue: {ev_cue})" if ev_cue else ""))
+            else:
+                ev_lines.append(f"  - {ev}")
+        parts.append("Advanced visual events (optional capabilities):\n" + "\n".join(ev_lines))
     
     # Visual metaphor
     if hasattr(scene_spec, 'visual_metaphor') and scene_spec.visual_metaphor:
@@ -684,18 +749,70 @@ def _build_scene_direction_text(scene_spec, visual_contract: dict = None) -> str
                 steps.append(step_text)
             parts.append("Animation sequence:\n" + "\n".join(steps))
     
-    # Semantic beats
+    # Semantic beats (with optional sync_mode + speaker metadata)
     if hasattr(scene_spec, 'narration') and scene_spec.narration:
         n = scene_spec.narration
         if hasattr(n, 'semantic_beats') and n.semantic_beats:
             beats = []
             for beat in n.semantic_beats:
-                text = beat.text if hasattr(beat, 'text') else str(beat)
-                beats.append(f"  - {text}")
+                if hasattr(beat, 'beat_phrase'):
+                    mode = getattr(beat, 'sync_mode', 'accompany') or 'accompany'
+                    spk = getattr(beat, 'speaker', None)
+                    prefix = f"[{spk}/{mode}] " if spk else (f"[{mode}] " if mode != "accompany" else "")
+                    beats.append(f"  - {prefix}\"{beat.beat_phrase}\" → {beat.visual_sync}")
+                else:
+                    beats.append(f"  - {beat}")
             parts.append("Key moments:\n" + "\n".join(beats))
+
+    # Option B: concrete story_mode + code/example snippet
+    code_ex = getattr(scene_spec, 'code_example', None)
+    if isinstance(code_ex, dict) and (
+        code_ex.get("primary_code") or code_ex.get("buggy_code") or code_ex.get("secondary_code") or code_ex.get("fixed_code")
+    ):
+        s_mode = code_ex.get("story_mode") or "DEBUG_TRAP"
+        fname = code_ex.get("filename") or ("bug.py" if s_mode == "DEBUG_TRAP" else "demo.py")
+        steps_lbl = code_ex.get("stepper_labels") or []
+        p_code = code_ex.get("primary_code") or code_ex.get("buggy_code") or ""
+        s_code = code_ex.get("secondary_code") or code_ex.get("fixed_code") or ""
+        hl_line = code_ex.get("highlight_line") if code_ex.get("highlight_line") is not None else code_ex.get("bug_line", "?")
+        p_out = code_ex.get("primary_output") or code_ex.get("error_output") or ""
+        s_out = code_ex.get("secondary_output") or code_ex.get("fixed_output") or ""
+        step_txt = f"\n  Stepper labels: {' | '.join(steps_lbl)}" if steps_lbl else ""
+        if s_mode == "DEBUG_TRAP":
+            parts.append(
+                f"\nStory Mode: DEBUG_TRAP (filename: {fname}){step_txt}\n"
+                f"Code Example ({code_ex.get('language', 'python')}):\n"
+                f"  Buggy code:\n{p_code}\n"
+                f"  Highlight/bug line (1-indexed): {hl_line}\n"
+                f"  Buggy error output: {p_out}\n"
+                f"  Fixed code:\n{s_code}\n"
+                f"  Fixed expected output: {s_out}"
+            )
+        else:
+            parts.append(
+                f"\nStory Mode: {s_mode} (filename: {fname}){step_txt}\n"
+                f"Code Example ({code_ex.get('language', 'python')}):\n"
+                f"  Primary code:\n{p_code}\n"
+                f"  Highlight line (1-indexed): {hl_line}\n"
+                f"  Primary output: {p_out}\n"
+                f"  Secondary/follow-up code:\n{s_code}\n"
+                f"  Secondary output: {s_out}"
+            )
+
+    # Option B: exact post-TTS speaker turn timings for tight lip/badge/diff sync
+    if speaker_timeline:
+        tl_lines = [
+            f"  [{float(t['start']):.2f}s - {float(t['end']):.2f}s] {t.get('speaker', 'SPEAKER')}: \"{t.get('text', '')}\""
+            for t in speaker_timeline
+        ]
+        parts.append("\nSpeaker Timeline (SYNC speaker badges + bug/diff reveals to these exact timestamps):\n" + "\n".join(tl_lines))
     
-    # Visual contract context
-    if visual_contract:
+    # Visual contract context (skip simulation-only constraints during Option B code-review mode)
+    has_code_or_dialogue = bool(speaker_timeline) or (
+        isinstance(getattr(scene_spec, 'code_example', None), dict)
+        and bool(scene_spec.code_example.get("buggy_code") or scene_spec.code_example.get("fixed_code"))
+    )
+    if visual_contract and not has_code_or_dialogue:
         dep_mode = visual_contract.get("depiction_mode", "")
         if dep_mode:
             parts.append(f"\nDepiction mode: {dep_mode}")
@@ -836,8 +953,12 @@ def generate_manim_script(
     """
     config = _get_aspect_config(aspect_ratio)
     
-    # Build rich scene direction from spec
-    scene_direction = _build_scene_direction_text(scene_spec, visual_contract)
+    # Build rich scene direction from spec (preserving Option B speaker timeline on retry)
+    scene_direction = _build_scene_direction_text(
+        scene_spec,
+        visual_contract,
+        speaker_timeline=getattr(scene_spec, '_speaker_timeline_hint', None),
+    )
     
     # Build visual intent summary
     visual_intent = narration  # The narration IS the visual intent
@@ -859,6 +980,19 @@ def generate_manim_script(
         model_name, scene_spec, narration
     )
     
+    is_dialogue = "Speaker Timeline" in scene_direction or "Code Example" in scene_direction or "Story Mode:" in scene_direction
+    dialogue_guidelines = """## CREATIVE IMPLEMENTATION GUIDANCE (DIALOGUE MODE)
+1. Implement the scene's approved visual specification, `story_mode`, and `Speaker Timeline` faithfully — never force a bug template, HUD, equalizer, or card layout that the spec did not request.
+2. NEVER call `self.camera.frame` (plain `Scene` has no camera frame!).
+3. NEVER use `color=TRANSPARENT` (use `stroke_opacity=0` / `fill_opacity=0`) or `Transform()`/`ReplacementTransform()` on multi-character `Text`/code.
+4. Keep bottom 28% (`y < -3.4` in 9:16) clear for karaoke captions; never fade the ending to black.
+5. Static intervals and pauses are valid when they help comprehension — never animate just to fill time."""
+    legacy_guidelines = """## CREATIVE IMPLEMENTATION GUIDANCE
+1. Implement the approved visual specification faithfully — do not force templates, cards, arrows, or motion quotas.
+2. Guide attention clearly with readable typography, balanced spacing, and safe margins.
+3. Static intervals and pauses are valid when they help comprehension.
+4. Calculate `self.play(..., run_time=X)` + `self.wait(Y)` accurately to match the exact segment duration."""
+
     prompt = GEMINI_MANIM_PROMPT.format(
         index=index,
         duration=duration,
@@ -871,6 +1005,8 @@ def generate_manim_script(
         safe_y=config["safe_y"],
         narration=narration,
         scene_direction=scene_direction,
+        dialogue_visual_direction=DIALOGUE_VISUAL_DIRECTION if is_dialogue else "",
+        creative_guidelines=dialogue_guidelines if is_dialogue else legacy_guidelines,
         visual_intent=visual_intent,
         safe_api_reference=api_ref,
         structural_patterns=struct_patterns,
@@ -898,61 +1034,61 @@ def generate_manim_script(
 # BATCH GENERATION PROMPT (all scripts in one LLM call)
 # ═════════════════════════════════════════════════════════════════════
 
-GEMINI_MANIM_BATCH_PROMPT = """You are an elite Manim animation engineer creating {num_segments} cinematic educational YouTube Short segments in ONE PASS.
+GEMINI_MANIM_BATCH_PROMPT = """You are a senior Python engineer, Manim v0.19.0 specialist, motion-graphics artist, and educational animation implementation engineer.
 
-You have FULL CREATIVE FREEDOM. Make every segment visually compelling, educational, and alive.
+Generate executable Manim Python scripts for the supplied {num_segments} educational video segments in ONE PASS.
+You are implementing an approved visual specification, not inventing a new video concept.
+
+## AUTHORITATIVE INPUT PRIORITY
+1. Technical correctness requirements.
+2. Scene specification.
+3. Visual direction and composition.
+4. Narration and speaker timeline.
+5. Continuity information.
+6. Creative implementation decisions.
+
+Never alter technical meaning to simplify animation or contradict the supplied narration.
+
+## CREATIVE IMPLEMENTATION & STABILITY
+- Do not use a generic template for every topic; do not force code editors, cards, HUDs, equalizers, particles, or arrows.
+- Static scenes and intentional pauses are valid; complex animation is valid when justified.
+- Use Manim Community v0.19.0 APIs only; initialize objects before use; avoid conflicting updates on grouped objects, unbounded loops, and external file I/O.
+- Keep text and MathTex readable and fitted inside their actual containers without clipping or overlap.
 
 ## ASPECT RATIO: {aspect_ratio}
-- Frame: {frame_width}×{frame_height} units
-- Pixel: {pixel_width}×{pixel_height}
+- Frame: {frame_width} x {frame_height} units
+- Pixel: {pixel_width} x {pixel_height}
 
-## ASPECT RATIO CONFIG (MUST appear right after imports in EVERY script)
+## ASPECT RATIO CONFIG (MUST appear immediately after imports in EVERY script)
 config.frame_width = {frame_width}
 config.frame_height = {frame_height}
 config.pixel_width = {pixel_width}
 config.pixel_height = {pixel_height}
 
+## SPATIAL SAFETY BOUNDS
+- Horizontal: LEFT*{safe_x} to RIGHT*{safe_x}
+- Vertical: UP*{safe_y} to DOWN*{safe_y}
+- Fit wide labels inside their actual parent box or `config.frame_width * {width_factor}` (font_size <= {max_font}).
+
+## SEGMENT INPUTS
+{dialogue_visual_direction}
+{all_segments_block}
+
+## TECHNICAL REFERENCES
 {safe_api_reference}
 
 {structural_patterns}
 
-## SPATIAL SAFETY BOUNDS
-- Horizontal: LEFT*{safe_x} to RIGHT*{safe_x}
-- Vertical: UP*{safe_y} to DOWN*{safe_y}
-- All Text objects MUST use: .scale_to_fit_width(config.frame_width * {width_factor})
-  or set font_size ≤ {max_font}
+## CREATIVE IMPLEMENTATION GUIDANCE
+{creative_guidelines}
 
-## SEGMENTS — GENERATE ONE SCRIPT PER SEGMENT
-
-{all_segments_block}
-
-## CREATIVE GUIDELINES
-1. Animate PROCESSES — things should move, transform, interact
-2. Use motion to convey meaning: sorting → elements swap, networks → signals propagate
-3. Camera movement every 6-8s keeps it cinematic
-4. One focus object at a time — guide the viewer's eye
-5. Prefer Transform/ReplacementTransform over FadeIn/FadeOut
-6. No static screen longer than 1.5 seconds
-7. Labels/text should be brief annotations, NOT the main content
-8. Process visualization > labeled diagrams
-9. Each script: sum of all self.play(run_time=X) + self.wait(Y) = exact duration
-
-## STABILITY GUIDELINES
-- Prefer well-known Manim patterns. Avoid experimental APIs.
-- Always check that objects exist before transforming them.
-- VGroup elements before bulk operations.
-
-## DURATION ENFORCEMENT (CRITICAL)
-- Each segment has an EXACT duration listed above. You MUST match it precisely.
-- Calculate: total_time = sum(all self.play(..., run_time=X)) + sum(all self.wait(Y))
-- total_time MUST equal the segment's Duration value.
-- End each construct() with self.wait() to absorb any remaining time.
-- Example for 8.50s: 6 animations × 1.2s each = 7.2s → self.wait(1.3) at the end.
+## SEGMENT INDEPENDENCE, CONTINUITY & DURATION
+- Each script must have its exact required class name, include all imports, and be independently executable (no cross-script Python state). Recreate persistent objects deterministically across segments.
+- Calculate total timeline accurately from `self.play(..., run_time=X)` + `self.wait(Y)` (`self.add`/`self.remove` consume 0s). Do NOT exceed the exact segment duration, stretch animations unnaturally, or hide wrong timing behind a huge trailing wait.
 
 ## OUTPUT FORMAT
-Separate each script with ===SCRIPT START=== on its own line.
+Generate exactly {num_segments} scripts separated by ===SCRIPT START=== on its own line.
 Return ONLY raw Python code — NO markdown fences (no ```python), NO explanation text.
-Do NOT wrap scripts in a single code block. Use ===SCRIPT START=== as the ONLY separator.
 
 ===SCRIPT START===
 from manim import *
@@ -1004,9 +1140,13 @@ def generate_manim_scripts_bulk(
     
     # ── Build per-segment blocks with full scene spec context ──
     all_segments_block = ""
+    has_dialogue = False
     for i, segment in enumerate(segments):
         narration = segment.text if hasattr(segment, 'text') else ""
         spec = segment.scene_spec if hasattr(segment, 'scene_spec') else None
+        speaker_tl = getattr(segment, 'speaker_timeline', None)
+        if speaker_tl or (spec and getattr(spec, 'code_example', None)):
+            has_dialogue = True
         dur = (
             getattr(segment, '_audio_duration_final', None)
             or segment.duration
@@ -1023,8 +1163,8 @@ def generate_manim_scripts_bulk(
             except Exception:
                 pass
         
-        # Build rich scene direction from spec
-        scene_direction = _build_scene_direction_text(spec, contract)
+        # Build rich scene direction from spec (+ Option B code & speaker timings)
+        scene_direction = _build_scene_direction_text(spec, contract, speaker_timeline=speaker_tl)
         
         all_segments_block += f"""
 --- Segment {i+1} ---
@@ -1042,6 +1182,19 @@ Scene Direction:
         model_name, None, ""
     )
     
+    batch_dialogue_guidelines = """## CREATIVE GUIDELINES (DIALOGUE MODE)
+1. Implement each segment's approved specification, `story_mode`, and `Speaker Timeline` faithfully — never force a bug template, HUD, equalizer, or card layout that the spec did not request.
+2. Recreate persistent objects deterministically across the 4 independent scripts so continuity holds.
+3. NEVER call `self.camera.frame` (plain `Scene` has no camera frame!).
+4. NEVER use `color=TRANSPARENT` (use `stroke_opacity=0` / `fill_opacity=0`) or `Transform()`/`ReplacementTransform()` on multi-character `Text`/code.
+5. Keep bottom 28% (`y < -3.4` in 9:16) empty for karaoke captions; never fade the ending to black.
+6. Intentional pauses and static frames are valid; each script's `run_time` + `self.wait()` must accurately match its exact Duration."""
+    batch_legacy_guidelines = """## CREATIVE GUIDELINES
+1. Implement each segment's approved visual specification faithfully without forcing templates, cards, arrows, or motion quotas.
+2. Keep visual hierarchy clear with readable typography, balanced spacing, and safe margins.
+3. Intentional pauses and static frames are valid when they aid comprehension.
+4. Each script's sum of `self.play(..., run_time=X)` + `self.wait(Y)` must accurately match its exact Duration."""
+
     prompt = GEMINI_MANIM_BATCH_PROMPT.format(
         num_segments=len(segments),
         aspect_ratio=aspect_ratio,
@@ -1055,6 +1208,8 @@ Scene Direction:
         structural_patterns=struct_patterns,
         width_factor=width_factor,
         max_font=max_font,
+        dialogue_visual_direction=DIALOGUE_VISUAL_DIRECTION if has_dialogue else "",
+        creative_guidelines=batch_dialogue_guidelines if has_dialogue else batch_legacy_guidelines,
         all_segments_block=all_segments_block,
     )
     
@@ -1111,14 +1266,39 @@ Scene Direction:
                     llm_client, narration, spec, i, dur, aspect_ratio, contract
                 )
     
-    # ── Static validation for each script ──
+    # ── Static validation + targeted Option B regen for any syntax-broken script ──
     for i, script in enumerate(scripts):
         if script:
             validation = validate_script_static(script)
             if validation.passed:
                 logger.info(f"  ✅ Segment {i+1}: validated ({len(script)} chars)")
             else:
-                logger.warning(f"  ⚠️ Segment {i+1} validation: {validation.summary()}")
+                logger.warning(f"  ⚠️ Segment {i+1} validation: {validation.summary()} — regenerating with full context")
+                seg_obj = segments[i]
+                narration = seg_obj.text if hasattr(seg_obj, 'text') else ""
+                spec = seg_obj.scene_spec if hasattr(seg_obj, 'scene_spec') else None
+                dur = getattr(seg_obj, '_audio_duration_final', None) or seg_obj.duration or 10.0
+                speaker_tl = getattr(seg_obj, 'speaker_timeline', None)
+                contract = None
+                contract_json = getattr(seg_obj, 'visual_contract', None)
+                if contract_json:
+                    try:
+                        from .visual_validation import deserialize_contract
+                        contract = deserialize_contract(contract_json)
+                    except Exception:
+                        pass
+                # Pass speaker_timeline directly into single-segment retry so Option B visuals survive!
+                if spec is not None and speaker_tl:
+                    spec._speaker_timeline_hint = speaker_tl
+                regen = generate_manim_script(
+                    llm_client, narration, spec, i, dur, aspect_ratio, contract, model_name
+                )
+                if regen and validate_script_static(regen).passed:
+                    scripts[i] = regen
+                    logger.info(f"  ✅ Segment {i+1}: regenerated cleanly ({len(regen)} chars)")
+                elif regen:
+                    scripts[i] = regen
+                    logger.warning(f"  ⚠️ Segment {i+1}: regen still had warnings ({validate_script_static(regen).summary()})")
     
     valid = sum(1 for s in scripts if s is not None)
     logger.info(f"✅ Bulk generated {valid}/{len(segments)} Manim scripts via Gemini")
@@ -1232,13 +1412,54 @@ def _parse_bulk_response(response: str, expected_count: int) -> List[Optional[st
     return result
 
 
+_MANIM_COLOR_ALIASES = {
+    "CYAN": 'ManimColor("#00E5FF")',
+    "MAGENTA": 'ManimColor("#FF4DFF")',
+    "LIME": 'ManimColor("#3FB950")',
+    "AMBER": 'ManimColor("#FFB000")',
+}
+
+
+def _sanitize_manim_quirks(script: str) -> str:
+    """Fix common LLM Manim hallucinations before compile (e.g. TRANSPARENT, CYAN)."""
+    if not script:
+        return script
+    has_color_alias = any(name in script for name in _MANIM_COLOR_ALIASES)
+    if "TRANSPARENT" not in script and not has_color_alias:
+        return script
+    fixed_lines = []
+    for line in script.splitlines():
+        if "TRANSPARENT" in line:
+            if re.search(r'\bstroke_color\s*=\s*TRANSPARENT\b', line):
+                repl = "" if "stroke_opacity=" in line else "stroke_opacity=0"
+                line = re.sub(r'\bstroke_color\s*=\s*TRANSPARENT\b\s*(,\s*)?', (repl + ", ") if repl else "", line)
+            if re.search(r'\bfill_color\s*=\s*TRANSPARENT\b', line):
+                repl = "" if "fill_opacity=" in line else "fill_opacity=0"
+                line = re.sub(r'\bfill_color\s*=\s*TRANSPARENT\b\s*(,\s*)?', (repl + ", ") if repl else "", line)
+            if re.search(r'(?<!\w)color\s*=\s*TRANSPARENT\b', line):
+                repl = "" if "stroke_opacity=" in line else "stroke_opacity=0"
+                line = re.sub(r'(?<!\w)color\s*=\s*TRANSPARENT\b\s*(,\s*)?', (repl + ", ") if repl else "", line)
+            line = re.sub(r',\s*\)', ')', line)
+            line = re.sub(r'\(\s*,', '(', line)
+        # Only replace bare color keyword values (never strings, comments, or identifiers)
+        for alias, replacement in _MANIM_COLOR_ALIASES.items():
+            if alias in line:
+                line = re.sub(
+                    rf'((?:fill_color|stroke_color|(?<!\w)color)\s*=\s*){alias}\b',
+                    rf'\1{replacement}',
+                    line,
+                )
+        fixed_lines.append(line)
+    return "\n".join(fixed_lines)
+
+
 def _clean_single_script(script: str) -> str:
     """Remove markdown fencing from a single extracted script chunk."""
     text = script.strip()
     # Remove leading ```python and trailing ```
     text = re.sub(r'^```(?:python)?\s*\n?', '', text)
     text = re.sub(r'\n?```\s*$', '', text)
-    return text.strip()
+    return _sanitize_manim_quirks(text.strip())
 
 
 def _generate_per_segment_fallback(
@@ -1369,11 +1590,12 @@ def _clean_script(response: str) -> str:
     text = re.sub(r'^```\w*\s*', '', text, flags=re.MULTILINE)
     text = re.sub(r'\s*```\s*$', '', text, flags=re.MULTILINE)
     
-    return text.strip()
+    return _sanitize_manim_quirks(text.strip())
 
 
 def _fix_class_name(script: str, index: int) -> str:
-    """Ensure the class name matches the expected Segment{index:03d} pattern."""
+    """Ensure the class name matches the expected Segment{index:03d} pattern and sanitize quirks."""
+    script = _sanitize_manim_quirks(script)
     expected_name = f"Segment{index:03d}"
     
     # Find existing class name

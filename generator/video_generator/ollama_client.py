@@ -20,16 +20,22 @@ from typing import List, Optional
 try:
     from ..model_config import (
         GEMINI_MODELS,
+        GEMINI_TIMEOUT_MS,
         GROQ_CORRECTION_MODELS,
         OPENROUTER_FREE_MODELS,
+        choose_next_gemini_target,
+        classify_gemini_error,
         load_env_keys,
     )
 except ImportError:
     try:
         from generator.model_config import (
             GEMINI_MODELS,
+            GEMINI_TIMEOUT_MS,
             GROQ_CORRECTION_MODELS,
             OPENROUTER_FREE_MODELS,
+            choose_next_gemini_target,
+            classify_gemini_error,
             load_env_keys,
         )
     except ImportError:
@@ -39,8 +45,11 @@ except ImportError:
             sys.path.insert(0, _parent_dir)
         from model_config import (
             GEMINI_MODELS,
+            GEMINI_TIMEOUT_MS,
             GROQ_CORRECTION_MODELS,
             OPENROUTER_FREE_MODELS,
+            choose_next_gemini_target,
+            classify_gemini_error,
             load_env_keys,
         )
 
@@ -70,6 +79,7 @@ class OllamaCorrectionClient:
         self._groq_client = None
         self._groq_models_cache: Optional[List[str]] = None
         self._gemini_clients = None
+        self._gemini_key_idx = 0
         self._openrouter_clients = None
 
         providers = []
@@ -188,41 +198,65 @@ class OllamaCorrectionClient:
             return None
 
         from google.genai import types
-        timeout_ms = int(os.getenv("GEMINI_TIMEOUT_MS", "90000"))
+        timeout_ms = int(os.getenv("GEMINI_TIMEOUT_MS", str(GEMINI_TIMEOUT_MS)))
+        num_models = len(GEMINI_MODELS)
+        num_keys = len(self._gemini_clients)
+        cur_model = 0
+        cur_key = self._gemini_key_idx % max(num_keys, 1)
+        attempted = set()
+        dead_models = set()
+        pass_blocked_models = set()
 
-        for model_name in GEMINI_MODELS:
-            for key_idx, client in enumerate(self._gemini_clients):
-                try:
-                    resp = client.models.generate_content(
-                        model=model_name,
-                        contents=prompt,
-                        config=types.GenerateContentConfig(
-                            temperature=temperature,
-                            max_output_tokens=4096,
-                            http_options=types.HttpOptions(timeout=timeout_ms),
-                        ),
+        while len(attempted) < num_models * num_keys:
+            model_name = GEMINI_MODELS[cur_model]
+            client = self._gemini_clients[cur_key]
+            try:
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        temperature=temperature,
+                        max_output_tokens=4096,
+                        http_options=types.HttpOptions(timeout=timeout_ms),
+                    ),
+                )
+                content = (resp.text or "").strip()
+                if content:
+                    self._gemini_key_idx = cur_key
+                    self.MODELS["secondary"] = f"gemini:{model_name}"
+                    logger.info(
+                        f"✅ Gemini {model_name} (key {cur_key + 1}) correction: {len(content)} chars"
                     )
-                    content = (resp.text or "").strip()
-                    if content:
-                        self.MODELS["secondary"] = f"gemini:{model_name}"
-                        logger.info(
-                            f"✅ Gemini {model_name} (key {key_idx + 1}) correction: {len(content)} chars"
-                        )
-                        return content
-                except Exception as e:
-                    err = str(e).lower()
-                    logger.warning(
-                        f"⚠️ Gemini {model_name} (key {key_idx + 1}/{len(self._gemini_clients)}) "
-                        f"failed: {str(e)[:120]}"
-                    )
-                    # Model-wide error (503/timeout/404) -> skip remaining keys for this model.
-                    if any(k in err for k in (
-                        "not found", "404", "deprecated", "not supported",
-                        "503", "504", "unavailable", "high demand", "overloaded",
-                        "timeout", "timed out", "deadline",
-                    )):
-                        break
-                    continue
+                    return content
+                raise ValueError("Gemini returned None response")
+            except Exception as e:
+                kind = classify_gemini_error(e)
+                logger.warning(
+                    f"⚠️ Gemini {model_name} (key {cur_key + 1}/{num_keys}) "
+                    f"failed [{kind}]: {str(e)[:120]}"
+                )
+                if kind == "fatal":
+                    kind = "model_wide"
+                nxt = choose_next_gemini_target(
+                    num_models=num_models,
+                    num_keys=num_keys,
+                    cur_model=cur_model,
+                    cur_key=cur_key,
+                    kind=kind,
+                    attempted=attempted,
+                    dead_models=dead_models,
+                    pass_blocked_models=pass_blocked_models,
+                    start_model=0,
+                )
+                if nxt is None:
+                    break
+                cur_model, cur_key, reset_pass, reason = nxt
+                if reset_pass:
+                    pass_blocked_models.clear()
+                logger.info(
+                    f"🔄 Correction rotation ({reason}): → {GEMINI_MODELS[cur_model]} "
+                    f"(key {cur_key + 1}/{num_keys})"
+                )
 
         return None
 

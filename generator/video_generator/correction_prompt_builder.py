@@ -79,12 +79,11 @@ def build_correction_prompt(
     sections = []
 
     # ── SECTION 1: SYSTEM ROLE ──
-    sections.append("""You are a Manim script correction engine.
-Your role: fix ONLY the technical failure in this Manim Python script.
-You must produce a MINIMAL-DIFF correction — change as few lines as possible.
-You must NOT rewrite the entire script.
-You must NOT change animation intent, scene composition, or creative choices.
-You are a surgical repair tool, not a rewriter.""")
+    sections.append("""You are a senior Manim v0.19.0 debugging engineer.
+Your task is to repair the supplied Python script after a verified rendering or execution failure.
+You are a surgical repair engineer, not a creative director.
+Fix the smallest possible portion of the script while preserving visual composition, animation intent, technical meaning, object identities, narration synchronization, timing, scene structure, and class name.
+Do not rewrite working code.""")
 
     # ── SECTION 2: MANIM VERSION / RULES ──
     sections.append(MANIM_SAFE_API_COMPACT)
@@ -135,14 +134,13 @@ Traceback:
 
     # ── SECTION 6: CORRECTION OBJECTIVE ──
     sections.append(f"""CORRECTION OBJECTIVE
-1. Fix ONLY the {error_type} described above
-2. Preserve ALL animation intent and visual design
-3. Preserve scene composition, pacing, and cinematic structure
-4. Maintain exact class name: Segment{segment_index:03d}
-5. Maintain exact duration: {duration:.2f}s
-6. Do NOT restructure or rewrite unrelated code
-7. Do NOT remove animations to "simplify"
-8. Prefer the smallest possible change that fixes the error""")
+1. Determine the root cause (syntax, import, unsupported API, argument, object type/missing/lifecycle, grouping, geometry, math, timing, updater, or renderer incompatibility) — do not assume the first visible traceback line is the original cause.
+2. Fix ONLY the {error_type} failure with the smallest possible change.
+3. Preserve existing scene design, working animations, object identities, pacing, and technical meaning.
+4. Do NOT impose arbitrary universal font-size or spacing rules, replace the whole composition, or remove effects just to simplify.
+5. Do NOT silently delete unsupported visual instructions; if genuinely impossible, note the limitation in a comment.
+6. Maintain exact class name: Segment{segment_index:03d}
+7. Maintain exact duration: {duration:.2f}s (do not hide a broken timeline behind a long trailing wait).""")
 
     # ── SECTION 7: OUTPUT FORMAT ──
     sections.append("""OUTPUT FORMAT

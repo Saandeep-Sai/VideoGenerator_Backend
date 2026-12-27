@@ -172,26 +172,52 @@ load_dotenv(override=True)
 
 try:
     from ..model_config import (
+        DIALOGUE_INTERRUPT_GAP_MS,
+        DIALOGUE_MODE_ENABLED,
+        DIALOGUE_PERSONA_STYLES,
+        DIALOGUE_REVEAL_GAP_MS,
+        DIALOGUE_SAME_SPEAKER_GAP_MS,
+        DIALOGUE_SCENE_TAIL_MS,
+        DIALOGUE_TURN_GAP_MS,
+        DIALOGUE_VOICE_PAIRS,
+        EDGE_DIALOGUE_VOICE_PAIRS,
         GEMINI_MODELS,
+        GEMINI_SCRIPT_MODELS,
+        GEMINI_SCRIPT_TIMEOUT_MS,
+        GEMINI_SPEC_TIMEOUT_MS,
         GEMINI_TTS_MODELS,
         GEMINI_TTS_TIMEOUT_S,
         GEMINI_TTS_VOICE_ARSENAL,
         GROQ_CORRECTION_MODELS,
         OPENROUTER_FREE_MODELS,
         WHISPER_MODEL,
+        apply_tts_pronunciation_fixes,
         load_env_keys,
         strip_tts_expression_tags,
     )
 except ImportError:
     try:
         from generator.model_config import (
+            DIALOGUE_INTERRUPT_GAP_MS,
+            DIALOGUE_MODE_ENABLED,
+            DIALOGUE_PERSONA_STYLES,
+            DIALOGUE_REVEAL_GAP_MS,
+            DIALOGUE_SAME_SPEAKER_GAP_MS,
+            DIALOGUE_SCENE_TAIL_MS,
+            DIALOGUE_TURN_GAP_MS,
+            DIALOGUE_VOICE_PAIRS,
+            EDGE_DIALOGUE_VOICE_PAIRS,
             GEMINI_MODELS,
+            GEMINI_SCRIPT_MODELS,
+            GEMINI_SCRIPT_TIMEOUT_MS,
+            GEMINI_SPEC_TIMEOUT_MS,
             GEMINI_TTS_MODELS,
             GEMINI_TTS_TIMEOUT_S,
             GEMINI_TTS_VOICE_ARSENAL,
             GROQ_CORRECTION_MODELS,
             OPENROUTER_FREE_MODELS,
             WHISPER_MODEL,
+            apply_tts_pronunciation_fixes,
             load_env_keys,
             strip_tts_expression_tags,
         )
@@ -201,13 +227,26 @@ except ImportError:
         if _parent_dir not in _sys.path:
             _sys.path.insert(0, _parent_dir)
         from model_config import (
+            DIALOGUE_INTERRUPT_GAP_MS,
+            DIALOGUE_MODE_ENABLED,
+            DIALOGUE_PERSONA_STYLES,
+            DIALOGUE_REVEAL_GAP_MS,
+            DIALOGUE_SAME_SPEAKER_GAP_MS,
+            DIALOGUE_SCENE_TAIL_MS,
+            DIALOGUE_TURN_GAP_MS,
+            DIALOGUE_VOICE_PAIRS,
+            EDGE_DIALOGUE_VOICE_PAIRS,
             GEMINI_MODELS,
+            GEMINI_SCRIPT_MODELS,
+            GEMINI_SCRIPT_TIMEOUT_MS,
+            GEMINI_SPEC_TIMEOUT_MS,
             GEMINI_TTS_MODELS,
             GEMINI_TTS_TIMEOUT_S,
             GEMINI_TTS_VOICE_ARSENAL,
             GROQ_CORRECTION_MODELS,
             OPENROUTER_FREE_MODELS,
             WHISPER_MODEL,
+            apply_tts_pronunciation_fixes,
             load_env_keys,
             strip_tts_expression_tags,
         )
@@ -229,6 +268,9 @@ class NarrationSegment:
     layout_strategy: Optional[str] = None  # Layout type from narrative director
     visual_contract: Optional[str] = None  # GLOBAL: Frozen visual authority (JSON), persists through all stages
     sound_effects: Optional[list] = None  # SFX cues from narrative director [{trigger_word, type, intensity}]
+    speaker_turns: Optional[list] = None  # Option B: [{"speaker": "JUNIOR"|"SENIOR", "text": ..., "emotion": ..., "pause_after_ms": ...}]
+    speaker_timeline: Optional[list] = None  # Option B: measured post-TTS [{"speaker", "text", "start", "end", "emotion"}]
+    code_example: Optional[dict] = None  # Option B: {"language", "buggy_code", "fixed_code", "bug_line", "error_output"}
 
 class GeminiTTSWrapper:
     """
@@ -240,38 +282,75 @@ class GeminiTTSWrapper:
     """
 
     EMOTION_STYLES = {
-        "excited": "high-energy, excited tech creator revealing a cool secret, brisk punchy Shorts pace, smiling tone",
-        "curious": "intrigued, conversational, rising curiosity on questions, leaning in like telling a friend",
-        "dramatic": "slightly slower, weighty, tense build-up for impact, crisp pauses",
-        "urgent": "fast, sharp, high-urgency warning tone, punchy emphasis",
-        "reflective": "warm, calm, thoughtful explanation, natural unhurried cadence",
-        "confident": "assured, crisp, knowledgeable developer tone, clear engaging delivery",
-        "curiosity": "intrigued, conversational, rising curiosity on questions",
-        "tension": "suspenseful, slightly hushed build-up before a reveal",
-        "surprise": "genuinely surprised, energetic lift, crisp punchline delivery",
-        "clarity": "clear, warm, brisk educational explainer tone, natural conversational pacing",
-        "satisfaction": "upbeat, reassuring wrap-up, warm smile in voice",
-        "neutral": "warm, clear, conversational tech creator tone, brisk Shorts pacing",
+        "excited": "enthusiastic discovery, lively delivery, controlled energy",
+        "curious": "genuine interest, thoughtful questioning, natural upward inflection",
+        "dramatic": "controlled suspense and deliberate emphasis before an important reveal",
+        "urgent": "clear, direct, faster delivery appropriate for a warning or critical mistake",
+        "reflective": "thoughtful, calm, measured delivery with natural pauses",
+        "confident": "assured, precise, composed explanation",
+        "curiosity": "genuine interest, thoughtful questioning, natural upward inflection",
+        "tension": "controlled suspense and deliberate emphasis before an important reveal",
+        "surprise": "authentic surprise with a natural pitch shift",
+        "clarity": "clear pronunciation, steady pace, emphasis on important terminology",
+        "satisfaction": "warm, confident delivery that communicates understanding and resolution",
+        "neutral": "natural conversational delivery without unnecessary emotional exaggeration",
     }
 
-    def __init__(self, voice: str, api_keys: List[str], models: Optional[List[str]] = None):
+    def __init__(
+        self,
+        voice: str,
+        api_keys: List[str],
+        models: Optional[List[str]] = None,
+        key_state: Optional[dict] = None,
+    ):
         self.voice = voice
         self.api_keys = list(api_keys)
         self.models = list(models or GEMINI_TTS_MODELS)
-        self._key_idx = 0
+        # Shared mutable dict holds round-robin key cursor AND model cooldowns across JR/SR
+        self._key_state = key_state if key_state is not None else {"idx": 0, "cooldowns": {}}
+        self._key_state.setdefault("cooldowns", {})
 
-    def synthesize_sync(self, text: str, output_mp3_path: str, emotion: str = "neutral") -> str:
+    @property
+    def _key_idx(self) -> int:
+        return self._key_state["idx"]
+
+    @_key_idx.setter
+    def _key_idx(self, value: int) -> None:
+        self._key_state["idx"] = value
+
+    def synthesize_sync(
+        self,
+        text: str,
+        output_mp3_path: str,
+        emotion: str = "neutral",
+        persona_style: str = "",
+        turn_tone: str = "",
+    ) -> str:
         """Synthesize via Gemini 3.8 TTS and export MP3. Returns 'model:key_num' used."""
         import base64
         import io
+        import time as _time
         import wave
         import requests
         from pydub import AudioSegment
 
-        style = self.EMOTION_STYLES.get((emotion or "neutral").lower(), self.EMOTION_STYLES["neutral"])
+        emo_style = self.EMOTION_STYLES.get((emotion or "neutral").lower(), self.EMOTION_STYLES["neutral"])
+        tts_rule = "natural human pacing, preserve technical terms, never read acting directions aloud"
+        style_parts = [p.strip() for p in (persona_style, turn_tone, emo_style, tts_rule) if p and p.strip()]
+        style = "; ".join(style_parts)
         last_error = None
+        cooldowns = self._key_state["cooldowns"]
+        now = _time.time()
 
-        for model_name in self.models:
+        # Prefer non-cooled models first, but keep cooled models at the tail as last resort
+        active_models = [m for m in self.models if cooldowns.get(m, 0) <= now]
+        cooled_models = [m for m in self.models if cooldowns.get(m, 0) > now]
+        ordered_models = active_models + cooled_models
+
+        for model_name in ordered_models:
+            if model_name in cooled_models and active_models:
+                continue
+            saw_429 = 0
             # Start from rotating key index so consecutive segments spread across projects
             for offset in range(len(self.api_keys)):
                 k_idx = (self._key_idx + offset) % len(self.api_keys)
@@ -326,14 +405,17 @@ class GeminiTTSWrapper:
                             audio = AudioSegment.from_wav(buf)
 
                         audio.export(output_mp3_path, format="mp3", bitrate="192k")
-                        # Advance starting key for next segment (even load across projects)
+                        cooldowns.pop(model_name, None)
                         self._key_idx = (k_idx + 1) % len(self.api_keys)
                         return f"{model_name}:key{k_idx + 1}"
 
                     last_error = f"{model_name} key{k_idx + 1} HTTP {resp.status_code}: {resp.text[:160]}"
                     logger.warning(f"⚠️ Gemini TTS failed: {last_error}")
-                    # Model-wide error -> jump straight to next TTS model
+                    if resp.status_code == 429:
+                        saw_429 += 1
+                    # Model-wide error -> cool down and jump straight to next TTS model
                     if resp.status_code in (404, 503, 504):
+                        cooldowns[model_name] = _time.time() + (600 if resp.status_code == 404 else 60)
                         break
                     # 429 / 401 / 403 / 500 -> try next API key on same model
                 except Exception as exc:
@@ -341,7 +423,13 @@ class GeminiTTSWrapper:
                     logger.warning(f"⚠️ Gemini TTS error: {last_error}")
                     err_l = str(exc).lower()
                     if "timeout" in err_l or "timed out" in err_l:
+                        cooldowns[model_name] = _time.time() + 60
                         break
+            else:
+                # All keys returned 429 on this model -> cool it down 60s to keep timbre consistent & avoid thrashing
+                if saw_429 >= len(self.api_keys):
+                    cooldowns[model_name] = _time.time() + 60
+                    logger.info(f"⏳ Gemini TTS cooldown: {model_name} paused 60s (all {saw_429} keys hit 429)")
 
         raise RuntimeError(f"All Gemini TTS models/keys failed. Last: {last_error}")
 
@@ -741,40 +829,248 @@ config.flush_cache = False         # Keep cache between renders (CRITICAL for sp
             self.config.use_groq_for_correction = False
     def _setup_tts(self) -> None:
         self.gemini_tts = None
+        self.gemini_tts_junior = None
+        self.gemini_tts_senior = None
         self.tts_model = None
+        self.edge_tts_junior = None
+        self.edge_tts_senior = None
         self.tts_available = False
+        self._shared_tts_key_state = {"idx": 0}
 
-        # Primary: Gemini 3.8 TTS (expressive, style-directed, key + model rotation)
+        pair_idx = random.randrange(len(DIALOGUE_VOICE_PAIRS)) if DIALOGUE_VOICE_PAIRS else 0
+        default_jr, default_sr = DIALOGUE_VOICE_PAIRS[pair_idx] if DIALOGUE_VOICE_PAIRS else ("en-us-mako", "en-us-cruz")
+        jr_voice = os.getenv("JUNIOR_VOICE", "").strip() or default_jr
+        sr_voice = os.getenv("SENIOR_VOICE", "").strip() or default_sr
+
+        # Primary: Gemini 3.8 TTS (shared key cursor spreads turns evenly across GCP projects)
         gemini_enabled = os.getenv("GEMINI_TTS_ENABLED", "true").lower() == "true"
         gemini_keys = load_env_keys("GEMINI_API_KEY")
         if gemini_enabled and gemini_keys and GEMINI_TTS_VOICE_ARSENAL:
-            gemini_voice = random.choice(GEMINI_TTS_VOICE_ARSENAL)
-            self.gemini_tts = GeminiTTSWrapper(
-                voice=gemini_voice,
-                api_keys=gemini_keys,
-                models=GEMINI_TTS_MODELS,
-            )
-            self.selected_voice = gemini_voice
+            if DIALOGUE_MODE_ENABLED:
+                self.gemini_tts_junior = GeminiTTSWrapper(
+                    voice=jr_voice, api_keys=gemini_keys, models=GEMINI_TTS_MODELS,
+                    key_state=self._shared_tts_key_state,
+                )
+                self.gemini_tts_senior = GeminiTTSWrapper(
+                    voice=sr_voice, api_keys=gemini_keys, models=GEMINI_TTS_MODELS,
+                    key_state=self._shared_tts_key_state,
+                )
+                self.gemini_tts = self.gemini_tts_senior
+                self.selected_voice = f"JR:{jr_voice}|SR:{sr_voice}"
+                logger.info(
+                    f"✅ Gemini TTS (Option B 2-voice) initialized: "
+                    f"JUNIOR={jr_voice}, SENIOR={sr_voice}, models={GEMINI_TTS_MODELS}, keys={len(gemini_keys)}"
+                )
+            else:
+                gemini_voice = random.choice(GEMINI_TTS_VOICE_ARSENAL)
+                self.gemini_tts = GeminiTTSWrapper(
+                    voice=gemini_voice, api_keys=gemini_keys, models=GEMINI_TTS_MODELS,
+                    key_state=self._shared_tts_key_state,
+                )
+                self.selected_voice = gemini_voice
+                logger.info(
+                    f"✅ Gemini TTS initialized: voice={gemini_voice}, "
+                    f"models={GEMINI_TTS_MODELS}, keys={len(gemini_keys)}"
+                )
             self.tts_available = True
-            logger.info(
-                f"✅ Gemini TTS initialized: voice={gemini_voice}, "
-                f"models={GEMINI_TTS_MODELS}, keys={len(gemini_keys)}"
-            )
 
-        # Fallback: Edge TTS (receives regex-stripped clean text)
+        # Fallback: Edge TTS (distinct Junior/Senior pair for Option B, regex-stripped text)
         try:
             from edge_tts import Communicate  # noqa: F401
-            edge_voice = random.choice(self.VOICE_ARSENAL)
-            self.tts_model = EdgeTTSWrapper(voice=edge_voice)
+            edge_pair = EDGE_DIALOGUE_VOICE_PAIRS[pair_idx % len(EDGE_DIALOGUE_VOICE_PAIRS)]
+            self.edge_tts_junior = EdgeTTSWrapper(voice=edge_pair[0])
+            self.edge_tts_senior = EdgeTTSWrapper(voice=edge_pair[1])
+            edge_voice = edge_pair[1] if DIALOGUE_MODE_ENABLED else random.choice(self.VOICE_ARSENAL)
+            self.tts_model = self.edge_tts_senior if DIALOGUE_MODE_ENABLED else EdgeTTSWrapper(voice=edge_voice)
             self.tts_available = True
             if not self.selected_voice:
-                self.selected_voice = edge_voice
-            logger.info(f"✅ Edge TTS fallback initialized with voice: {edge_voice}")
+                self.selected_voice = f"JR:{edge_pair[0]}|SR:{edge_pair[1]}" if DIALOGUE_MODE_ENABLED else edge_voice
+            logger.info(
+                f"✅ Edge TTS fallback initialized: "
+                f"{f'JUNIOR={edge_pair[0]}, SENIOR={edge_pair[1]}' if DIALOGUE_MODE_ENABLED else f'voice={edge_voice}'}"
+            )
         except ImportError:
             if not self.gemini_tts:
                 logger.warning("❌ Neither Gemini TTS nor Edge TTS available")
 
         logger.info(f"🎨 Visual theme: {self.visual_theme_name}")
+
+    async def _synthesize_dialogue_segment(self, seg_idx: int, segment, temp_dir) -> bool:
+        """Option B: synthesize Junior/Senior turns with natural pauses and exact timestamps."""
+        from pathlib import Path
+        from pydub import AudioSegment
+        import asyncio
+        import json as _json
+
+        turns = getattr(segment, "speaker_turns", None) or []
+        if not turns:
+            return False
+
+        mp3_path = Path(temp_dir) / f"audio_segment_{seg_idx:03d}.mp3"
+        combined = AudioSegment.silent(duration=0)
+        timeline = []
+        merged_words = []
+        all_turns_have_edge_words = True
+        cursor_ms = 0
+        temp_turn_files = []
+
+        for t_idx, turn in enumerate(turns):
+            speaker = str(turn.get("speaker") or "JUNIOR").upper()
+            if speaker not in ("JUNIOR", "SENIOR"):
+                speaker = "SENIOR" if (t_idx % 2 == 1) else "JUNIOR"
+            raw_text = str(turn.get("text") or "").strip()
+            if not raw_text:
+                continue
+            clean_text = strip_tts_expression_tags(raw_text) or raw_text
+            # Apply phonetic respelling strictly for TTS (captions/timeline keep clean display spelling)
+            tts_raw_text = apply_tts_pronunciation_fixes(raw_text)
+            tts_clean_text = apply_tts_pronunciation_fixes(clean_text)
+            emotion = str(turn.get("emotion") or getattr(segment, "emotion", None) or "neutral").lower()
+            persona = DIALOGUE_PERSONA_STYLES.get(speaker, "")
+
+            turn_mp3 = Path(temp_dir) / f"seg_{seg_idx:03d}_turn_{t_idx:02d}_{speaker.lower()}.mp3"
+            turn_words_json = Path(temp_dir) / f"seg_{seg_idx:03d}_turn_{t_idx:02d}_{speaker.lower()}.words.json"
+            temp_turn_files.extend([turn_mp3, turn_words_json])
+            synthesized = False
+            turn_edge_words = None
+
+            if t_idx > 0 or seg_idx > 0:
+                await asyncio.sleep(0.6)
+
+            # 1. Primary: Gemini 3.8 TTS (speaker voice + persona style + per-turn tone)
+            turn_tone = str(turn.get("tone") or "").strip()
+            g_wrapper = self.gemini_tts_junior if speaker == "JUNIOR" else self.gemini_tts_senior
+            g_wrapper = g_wrapper or self.gemini_tts
+            if g_wrapper:
+                for g_try in range(2):
+                    try:
+                        used = await asyncio.to_thread(
+                            g_wrapper.synthesize_sync, tts_raw_text, str(turn_mp3), emotion, persona, turn_tone
+                        )
+                        synthesized = True
+                        all_turns_have_edge_words = False
+                        logger.info(
+                            f"✅ Gemini TTS [S{seg_idx+1} T{t_idx+1} {speaker}]: "
+                            f"voice={g_wrapper.voice}, emotion={emotion}, tone='{turn_tone}', via={used}"
+                        )
+                        break
+                    except Exception as gemini_err:
+                        if g_try == 0 and "429" in str(gemini_err):
+                            logger.info(f"⏳ Transient TTS 429 [S{seg_idx+1} T{t_idx+1} {speaker}] — waiting 6s once to preserve voice continuity...")
+                            await asyncio.sleep(6.0)
+                            continue
+                        logger.warning(f"⚠️ Gemini TTS failed [S{seg_idx+1} T{t_idx+1} {speaker}]: {gemini_err}")
+                        break
+
+            # 2. Fallback: Edge TTS (distinct speaker voice, regex-cleaned)
+            e_wrapper = self.edge_tts_junior if speaker == "JUNIOR" else self.edge_tts_senior
+            e_wrapper = e_wrapper or self.tts_model
+            if not synthesized and e_wrapper:
+                try:
+                    prosody = self.EMOTION_PROSODY.get(
+                        emotion,
+                        self.EMOTION_PROSODY.get("neutral", {"rate": "+0%", "pitch": "+0Hz", "volume": "+0%"}),
+                    )
+                    await e_wrapper.synthesize(
+                        tts_clean_text, str(turn_mp3),
+                        rate=prosody["rate"], pitch=prosody["pitch"], volume=prosody["volume"],
+                        words_output_path=str(turn_words_json),
+                    )
+                    if turn_words_json.exists():
+                        turn_edge_words = _json.loads(turn_words_json.read_text(encoding="utf-8"))
+                    else:
+                        all_turns_have_edge_words = False
+                    synthesized = True
+                    logger.info(f"✅ Edge TTS fallback [S{seg_idx+1} T{t_idx+1} {speaker}] (voice={e_wrapper.voice})")
+                except Exception as edge_err:
+                    logger.warning(f"⚠️ Edge TTS failed [S{seg_idx+1} T{t_idx+1} {speaker}]: {edge_err}")
+
+            # 3. Last resort: gTTS (regex-cleaned)
+            if not synthesized:
+                try:
+                    from gtts import gTTS
+                    gTTS(text=tts_clean_text, lang='en', slow=False).save(str(turn_mp3))
+                    all_turns_have_edge_words = False
+                    synthesized = True
+                    logger.info(f"✅ gTTS fallback [S{seg_idx+1} T{t_idx+1} {speaker}]")
+                except Exception as gtts_err:
+                    logger.error(f"❌ All TTS failed [S{seg_idx+1} T{t_idx+1} {speaker}]: {gtts_err}")
+                    all_turns_have_edge_words = False
+                    continue
+
+            turn_audio = AudioSegment.from_mp3(turn_mp3)
+            # Continuity polish: normalize loudness to -16 dBFS + tiny fade-in/out to prevent clicks/jumps
+            if turn_audio.dBFS > -50:
+                gain_db = max(-10.0, min(10.0, -16.0 - turn_audio.dBFS))
+                turn_audio = turn_audio.apply_gain(gain_db)
+            if len(turn_audio) > 80:
+                turn_audio = turn_audio.fade_in(15).fade_out(20)
+            start_s = round(cursor_ms / 1000.0, 3)
+            combined += turn_audio
+            if turn_edge_words:
+                for w in turn_edge_words:
+                    merged_words.append({
+                        "word": w["word"],
+                        "start": round(start_s + float(w["start"]), 3),
+                        "end": round(start_s + float(w["end"]), 3),
+                        "speaker": speaker,
+                    })
+            cursor_ms += len(turn_audio)
+            end_s = round(cursor_ms / 1000.0, 3)
+            timeline.append({
+                "speaker": speaker,
+                "text": clean_text,
+                "start": start_s,
+                "end": end_s,
+                "emotion": emotion,
+            })
+
+            # Natural breathing / snappy interruption gap before next turn (or tail hold at scene end)
+            is_last = (t_idx == len(turns) - 1)
+            explicit_gap = turn.get("pause_after_ms")
+            next_turn = turns[t_idx + 1] if not is_last else None
+            next_is_interrupt = bool(next_turn and next_turn.get("interrupt"))
+            if is_last:
+                gap_ms = max(DIALOGUE_SCENE_TAIL_MS, int(explicit_gap)) if explicit_gap else DIALOGUE_SCENE_TAIL_MS
+            elif next_is_interrupt:
+                gap_ms = DIALOGUE_INTERRUPT_GAP_MS
+            elif explicit_gap is not None:
+                gap_ms = max(60, min(800, int(explicit_gap)))
+            else:
+                next_spk = str(next_turn.get("speaker") or "").upper()
+                next_emo = str(next_turn.get("emotion") or "").lower()
+                if next_emo in ("tension", "surprise", "dramatic") and seg_idx > 0:
+                    gap_ms = DIALOGUE_REVEAL_GAP_MS
+                elif next_spk != speaker:
+                    gap_ms = DIALOGUE_TURN_GAP_MS
+                else:
+                    gap_ms = DIALOGUE_SAME_SPEAKER_GAP_MS
+
+            combined += AudioSegment.silent(duration=gap_ms)
+            cursor_ms += gap_ms
+
+        if not timeline:
+            return False
+
+        combined.export(str(mp3_path), format="mp3", bitrate="192k")
+        if all_turns_have_edge_words and merged_words:
+            words_path = Path(temp_dir) / f"audio_segment_{seg_idx:03d}.words.json"
+            words_path.write_text(_json.dumps(merged_words), encoding="utf-8")
+            segment._words_path = str(words_path)
+
+        segment.speaker_timeline = timeline
+        segment.audio_path = str(mp3_path)
+        actual_duration = round(len(combined) / 1000.0, 2)
+        segment.duration = actual_duration
+        segment._audio_duration_final = actual_duration
+
+        for f in temp_turn_files:
+            try:
+                if f.exists():
+                    f.unlink()
+            except Exception:
+                pass
+        return True
             
     
 
@@ -790,8 +1086,23 @@ config.flush_cache = False         # Keep cache between renders (CRITICAL for sp
 
         for i, segment in enumerate(segments):
             try:
+                # Option B: 2-voice Junior vs Senior turn-by-turn synthesis with natural pauses
+                if getattr(segment, 'speaker_turns', None):
+                    ok = await self._synthesize_dialogue_segment(i, segment, temp_dir)
+                    if ok:
+                        segment.start_time = round(sum(s.duration for s in segments[:i]), 2)
+                        segment.end_time = round(segment.start_time + segment.duration, 2)
+                        logger.info(
+                            f"✅ Dialogue Segment {i+1}: {len(segment.speaker_timeline)} turns, "
+                            f"audio={segment.duration}s → {segment.audio_path}"
+                        )
+                        continue
+                    logger.warning(f"⚠️ Dialogue synthesis failed for segment {i+1}, falling back to single-voice")
+
                 raw_text = segment.text.strip()
                 clean_text = strip_tts_expression_tags(raw_text) or raw_text
+                tts_raw_text = apply_tts_pronunciation_fixes(raw_text)
+                tts_clean_text = apply_tts_pronunciation_fixes(clean_text)
                 mp3_path = Path(temp_dir) / f"audio_segment_{i:03d}.mp3"
                 emotion = getattr(segment, 'emotion', 'neutral') or 'neutral'
                 synthesized = False
@@ -805,7 +1116,7 @@ config.flush_cache = False         # Keep cache between renders (CRITICAL for sp
                     try:
                         used = await asyncio.to_thread(
                             self.gemini_tts.synthesize_sync,
-                            raw_text, str(mp3_path), emotion
+                            tts_raw_text, str(mp3_path), emotion
                         )
                         synthesized = True
                         logger.info(
@@ -824,7 +1135,7 @@ config.flush_cache = False         # Keep cache between renders (CRITICAL for sp
                         )
                         words_path = Path(temp_dir) / f"audio_segment_{i:03d}.words.json"
                         await self.tts_model.synthesize(
-                            clean_text, str(mp3_path),
+                            tts_clean_text, str(mp3_path),
                             rate=prosody["rate"], pitch=prosody["pitch"], volume=prosody["volume"],
                             words_output_path=str(words_path),
                         )
@@ -840,7 +1151,7 @@ config.flush_cache = False         # Keep cache between renders (CRITICAL for sp
                     logger.warning(f"⚠️ Using gTTS fallback for segment {i+1}")
                     try:
                         from gtts import gTTS
-                        tts = gTTS(text=clean_text, lang='en', slow=False)
+                        tts = gTTS(text=tts_clean_text, lang='en', slow=False)
                         tts.save(str(mp3_path))
                         synthesized = True
                         logger.info(f"✅ gTTS (cleaned): Segment {i+1}")
@@ -863,6 +1174,9 @@ config.flush_cache = False         # Keep cache between renders (CRITICAL for sp
                 logger.info(f"✅ Segment {i+1}: audio={actual_duration}s → {mp3_path}")
             except Exception as e:
                 logger.error(f"❌ Failed to generate audio for segment {i+1}: {e}")
+
+        total_audio_dur = round(sum(float(getattr(s, 'duration', 0.0) or 0.0) for s in segments), 2)
+        logger.info(f"🎙️ Total synthesized audio duration: {total_audio_dur:.2f}s across {len(segments)} segments")
 
 
 
@@ -2298,27 +2612,52 @@ class OutroAnimation(Scene):
         except Exception as e:
             logger.error(f"❌ Failed to cleanup temp files: {e}")
 
-    async def synchronize_audio_video_async(self, video_file: str, audio_file: str, output_file: str) -> str:
-        """Asynchronous version of audio-video synchronization using asyncio subprocess.
-        
-        Simple approach: Copy video stream as-is, add audio stream.
-        Manim already ensures video duration matches audio via self.wait() commands.
+    def _build_no_clip_sync_cmd(self, video_file: str, audio_file: str, output_file: str) -> list:
+        """Build FFmpeg mux command that NEVER clips spoken audio.
+
+        If rendered video is shorter than audio, clone-pads the final video frame
+        via tpad so 100% of speech and trailing pause play cleanly.
         """
-        logger.info(f"🔄 Async syncing: {output_file}")
-        
-        cmd = [
-            'ffmpeg', '-y', 
-            '-i', video_file,      # Video input (already correct duration from Manim)
-            '-i', audio_file,      # Audio input
-            '-c:v', 'copy',        # Copy video stream without re-encoding (preserves quality & timing)
-            '-c:a', 'aac',         # Encode audio to AAC
-            '-b:a', '192k',        # High quality audio bitrate
-            '-map', '0:v:0',       # Map video from first input
-            '-map', '1:a:0',       # Map audio from second input
-            '-shortest',           # Trim to shorter of audio/video
-            '-movflags', '+faststart',  # Enable fast start for web playback
-            output_file
+        video_dur = self._get_media_duration(video_file)
+        audio_dur = self._get_media_duration(audio_file)
+
+        if video_dur is not None and audio_dur is not None and video_dur + 0.05 < audio_dur:
+            pad_s = round((audio_dur - video_dur) + 0.12, 3)
+            logger.info(
+                f"🛡️ Anti-clip guard: video={video_dur:.2f}s < audio={audio_dur:.2f}s "
+                f"— cloning last frame +{pad_s:.2f}s (zero audio cut!)"
+            )
+            return [
+                'ffmpeg', '-y',
+                '-i', video_file,
+                '-i', audio_file,
+                '-vf', f'tpad=stop_mode=clone:stop_duration={pad_s:.3f}',
+                '-c:v', 'libx264', '-preset', 'fast', '-crf', '20', '-pix_fmt', 'yuv420p',
+                '-r', '30', '-video_track_timescale', '90000',
+                '-c:a', 'aac', '-b:a', '192k', '-ar', '44100', '-ac', '2',
+                '-map', '0:v:0', '-map', '1:a:0',
+                '-t', f'{audio_dur + 0.08:.3f}',
+                '-movflags', '+faststart',
+                output_file,
+            ]
+
+        trim_args = ['-t', f'{audio_dur + 0.08:.3f}'] if audio_dur is not None else []
+        return [
+            'ffmpeg', '-y',
+            '-i', video_file,
+            '-i', audio_file,
+            '-c:v', 'copy',
+            '-c:a', 'aac', '-b:a', '192k', '-ar', '44100', '-ac', '2',
+            '-map', '0:v:0', '-map', '1:a:0',
+            *trim_args,
+            '-movflags', '+faststart',
+            output_file,
         ]
+
+    async def synchronize_audio_video_async(self, video_file: str, audio_file: str, output_file: str) -> str:
+        """Asynchronous audio-video sync that NEVER trims spoken audio."""
+        logger.info(f"🔄 Async syncing: {output_file}")
+        cmd = self._build_no_clip_sync_cmd(video_file, audio_file, output_file)
         
         try:
             process = await asyncio.create_subprocess_exec(
@@ -2350,25 +2689,9 @@ class OutroAnimation(Scene):
             raise
 
     def synchronize_audio_video(self, video_file: str, audio_file: str, output_file: str) -> str:
-        """Synchronize video and audio files - simple stream copy approach.
-        
-        Video duration already matches audio from Manim's self.wait() commands.
-        We just copy the video stream and add the audio stream.
-        """
+        """Synchronize video and audio without ever clipping speech."""
         logger.info(f"Synchronizing video and audio into: {output_file}")
-        cmd = [
-            'ffmpeg', '-y', 
-            '-i', video_file,      # Video input (already correct duration from Manim)
-            '-i', audio_file,      # Audio input
-            '-c:v', 'copy',        # Copy video stream without re-encoding (preserves quality & timing)
-            '-c:a', 'aac',         # Encode audio to AAC
-            '-b:a', '192k',        # High quality audio bitrate
-            '-map', '0:v:0',       # Map video from first input
-            '-map', '1:a:0',       # Map audio from second input
-            '-shortest',           # Trim to shorter of audio/video
-            '-movflags', '+faststart',  # Enable fast start for web playback
-            output_file
-        ]
+        cmd = self._build_no_clip_sync_cmd(video_file, audio_file, output_file)
         
         try:
             subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=self.config.ffmpeg_timeout)
@@ -3044,8 +3367,22 @@ def _regenerate_script_from_scratch_enhanced(segment_data: dict, index: int, gem
         import google.genai as genai
         from google.genai import types
         
-        # Initialize Gemini client
-        gemini_client = genai.Client(api_key=gemini_api_key)
+        # Initialize Gemini clients across all configured keys (passed key first)
+        try:
+            from ..model_config import load_env_keys as _load_env_keys
+        except ImportError:
+            try:
+                from generator.model_config import load_env_keys as _load_env_keys
+            except ImportError:
+                from model_config import load_env_keys as _load_env_keys
+        regen_keys = []
+        if gemini_api_key:
+            regen_keys.append(gemini_api_key)
+        for _k in _load_env_keys("GEMINI_API_KEY"):
+            if _k not in regen_keys:
+                regen_keys.append(_k)
+        gemini_clients = [genai.Client(api_key=k) for k in regen_keys]
+        gemini_client = gemini_clients[0]
         
         # Default models for rotation
         if gemini_models is None:
@@ -3333,39 +3670,86 @@ The script MUST begin with:
 from manim import *
 """
 
-        # Use Gemini directly with model rotation
+        # Unified rotation: 503/timeout -> keep key, rotate model; 429/quota -> keep model, rotate key
+        try:
+            from ..model_config import classify_gemini_error, choose_next_gemini_target
+        except ImportError:
+            try:
+                from generator.model_config import classify_gemini_error, choose_next_gemini_target
+            except ImportError:
+                from model_config import classify_gemini_error, choose_next_gemini_target
+
         regenerated_script = None
         last_error = None
-        
-        for model_name in gemini_models:
+        num_models = len(gemini_models)
+        num_keys = max(len(gemini_clients), 1)
+        cur_model = 0
+        cur_key = 0
+        start_model = 0
+        attempted = set()
+        dead_models = set()
+        pass_blocked_models = set()
+
+        while len(attempted) < num_models * num_keys:
+            model_name = gemini_models[cur_model]
+            active_client = gemini_clients[cur_key]
             try:
-                logger.info(f"🔄 Regenerating script {index+1} with Gemini model: {model_name}")
-                gen_config = types.GenerateContentConfig(
-                    temperature=0.4,
-                    max_output_tokens=8192
+                logger.info(
+                    f"🔄 Regenerating script {index+1} with Gemini model: {model_name} "
+                    f"(key {cur_key+1}/{num_keys})"
                 )
-                response = gemini_client.models.generate_content(
+                try:
+                    gen_config = types.GenerateContentConfig(
+                        temperature=0.4,
+                        max_output_tokens=8192,
+                        http_options=types.HttpOptions(timeout=min(GEMINI_SCRIPT_TIMEOUT_MS, 180000)),
+                    )
+                except (TypeError, AttributeError):
+                    gen_config = types.GenerateContentConfig(
+                        temperature=0.4,
+                        max_output_tokens=8192
+                    )
+                response = active_client.models.generate_content(
                     model=model_name,
                     contents=prompt,
                     config=gen_config
                 )
-                
+
                 if response and hasattr(response, 'text') and response.text:
                     regenerated_script = response.text.strip()
                     break
-                else:
-                    logger.warning(f"⚠️ Gemini {model_name} returned empty response, trying next model...")
-                    continue
-                    
+                raise ValueError(f"Gemini {model_name} returned None response")
+
             except Exception as e:
                 last_error = e
-                error_str = str(e).lower()
-                if "quota" in error_str or "429" in error_str or "rate" in error_str:
-                    logger.warning(f"⚠️ Gemini {model_name} rate limited, trying next model...")
-                    continue
-                else:
-                    logger.warning(f"⚠️ Gemini {model_name} error: {e}, trying next model...")
-                    continue
+                kind = classify_gemini_error(e)
+                if kind == "fatal":
+                    logger.warning(f"⚠️ Gemini {model_name} fatal error: {e}")
+                    raise
+                logger.warning(
+                    f"⚠️ Gemini {model_name} on key {cur_key+1}/{num_keys} "
+                    f"failed [{kind}]: {str(e)[:120]}"
+                )
+                nxt = choose_next_gemini_target(
+                    num_models=num_models,
+                    num_keys=num_keys,
+                    cur_model=cur_model,
+                    cur_key=cur_key,
+                    kind=kind,
+                    attempted=attempted,
+                    dead_models=dead_models,
+                    pass_blocked_models=pass_blocked_models,
+                    start_model=start_model,
+                )
+                if nxt is None:
+                    break
+                cur_model, cur_key, reset_pass, reason = nxt
+                if reset_pass:
+                    pass_blocked_models.clear()
+                logger.info(
+                    f"🔄 Regen rotation ({reason}): → {gemini_models[cur_model]} "
+                    f"(key {cur_key+1}/{num_keys})"
+                )
         
         if not regenerated_script:
             raise RuntimeError(f"All Gemini models failed for script regeneration: {last_error}")
@@ -3379,8 +3763,16 @@ from manim import *
             if start_idx > len(start_marker) - 1 and end_idx > start_idx:
                 regenerated_script = regenerated_script[start_idx:end_idx].strip()
         
-        # Remove any remaining markdown
+        # Remove any remaining markdown + common Manim hallucinations (e.g. TRANSPARENT)
         regenerated_script = regenerated_script.replace("```", "").strip()
+        try:
+            try:
+                from .gemini_manim_generator import _sanitize_manim_quirks
+            except ImportError:
+                from generator.video_generator.gemini_manim_generator import _sanitize_manim_quirks
+            regenerated_script = _sanitize_manim_quirks(regenerated_script)
+        except Exception:
+            pass
         
         logger.info(f"✅ Script {index+1} completely regenerated from scratch using Gemini")
         return regenerated_script
@@ -4303,12 +4695,13 @@ class OptimizedVideoGenerationPipeline(VideoGenerationPipeline):
                         GeminiClientAdapter
                     )
                 
-                # Create LLM adapter for spec generation
+                # Create LLM adapter for spec generation (120s budget so lesson design stays on stronger models)
                 # C4: Share model rotation state with adapter
                 llm_adapter = GeminiClientAdapter(
                     self.gemini_client,
                     self.gemini_models,
-                    pipeline=self
+                    pipeline=self,
+                    timeout_ms=GEMINI_SPEC_TIMEOUT_MS,
                 )
                 
                 # Step 0: Pre-generate visual contracts from topic
@@ -4391,6 +4784,15 @@ class OptimizedVideoGenerationPipeline(VideoGenerationPipeline):
                             visual_description=qs.visual_description,
                             emotion=_emotion,
                             sound_effects=_sfx if isinstance(_sfx, list) else [],
+                            speaker_turns=(
+                                qs.scene_spec.narration.turns
+                                if (qs.scene_spec and hasattr(qs.scene_spec, 'narration'))
+                                else None
+                            ),
+                            code_example=(
+                                getattr(qs.scene_spec, 'code_example', None)
+                                if qs.scene_spec else None
+                            ),
                         )
                         # Store spec in segment for later retrieval
                         seg._quality_spec = qs.scene_spec
@@ -4436,8 +4838,10 @@ class OptimizedVideoGenerationPipeline(VideoGenerationPipeline):
                                     f"model={contract.get('visual_model', '?')}"
                                 )
                     
-                    # Validate quality specs against visual contracts
+                    # Validate quality specs against visual contracts (skip for Option B code-review mode)
                     for i, seg in enumerate(segments):
+                        if getattr(seg, 'code_example', None) or getattr(seg, 'speaker_turns', None):
+                            continue
                         spec = getattr(seg, '_quality_spec', None)
                         contract_json = getattr(seg, 'visual_contract', None)
                         if spec and contract_json:
@@ -4485,11 +4889,20 @@ class OptimizedVideoGenerationPipeline(VideoGenerationPipeline):
                     from generator.video_generator.pipeline_integration import generate_quality_scripts_bulk
                     from generator.video_generator.pipeline_integration import QualityNarrationSegment, GeminiClientAdapter
                 
-                # Create LLM adapter for Gemini direct script generation
+                # Create LLM adapter dedicated to Manim scripts (starts with Hydrogen/Helium first,
+                # shares all API keys, keeps its own model index & longer bulk timeout separate from GEMINI_MODELS)
                 gemini_script_adapter = GeminiClientAdapter(
                     self.gemini_client,
-                    self.gemini_models,
-                    pipeline=self
+                    GEMINI_SCRIPT_MODELS,
+                    current_model_index=0,
+                    pipeline=None,
+                    clients=self.gemini_clients,
+                    timeout_ms=GEMINI_SCRIPT_TIMEOUT_MS,
+                )
+                logger.info(
+                    f"🧠 Manim script models: {', '.join(GEMINI_SCRIPT_MODELS[:4])} "
+                    f"(+{max(0, len(GEMINI_SCRIPT_MODELS) - 4)} fallback models, "
+                    f"timeout={GEMINI_SCRIPT_TIMEOUT_MS // 1000}s)"
                 )
                 
                 # Convert back to quality segments with audio duration
@@ -4505,6 +4918,7 @@ class OptimizedVideoGenerationPipeline(VideoGenerationPipeline):
                         _audio_duration_final=getattr(seg, '_audio_duration_final', seg.duration),
                         scene_spec=seg._quality_spec,
                         visual_contract=getattr(seg, 'visual_contract', None),
+                        speaker_timeline=getattr(seg, 'speaker_timeline', None),
                     )
                     quality_segs.append(qs)
                 
@@ -6348,17 +6762,28 @@ class Segment{index:03d}(Scene):
         safe_topic = re.sub(r'[^\w\s-]', '', topic).strip().replace(' ', '_')
         final_output_path = str(Path(self.config.output_dir) / f"{safe_topic}.mp4")
         
+        # Use filter_complex concat instead of concat demuxer so mismatched video
+        # timescales (e.g. tpad vs Manim 1/90000) can NEVER stretch timestamps.
+        input_args = []
+        filter_streams = []
+        for idx, clip_path in enumerate(final_clips):
+            input_args.extend(["-i", str(Path(clip_path).resolve())])
+            filter_streams.append(f"[{idx}:v:0][{idx}:a:0]")
+        filter_complex = (
+            f"{''.join(filter_streams)}"
+            f"concat=n={len(final_clips)}:v=1:a=1[outv][outa]"
+        )
         cmd = [
-            "ffmpeg", "-y",  # Overwrite output file
-            "-f", "concat",  # Use concat demuxer
-            "-safe", "0",    # Allow unsafe file paths
-            "-i", str(concat_list_path),  # Input concat list
-            "-c", "copy",    # Copy streams without re-encoding
+            "ffmpeg", "-y",
+            *input_args,
+            "-filter_complex", filter_complex,
+            "-map", "[outv]", "-map", "[outa]",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p",
+            "-r", "30", "-video_track_timescale", "90000",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+            "-movflags", "+faststart",
+            final_output_path,
         ]
-        # A2: Duration cap REMOVED — let content run its full length
-        # The audio/video segments already have correct durations from generation.
-        # Trimming here cuts off valid narrated content.
-        cmd.append(final_output_path)
         
         logger.info(f"🎬 Final concatenation command: {' '.join(cmd)}")
         
@@ -6451,17 +6876,55 @@ class Segment{index:03d}(Scene):
                 return []
 
             for w in seg_words:
-                all_words.append({
+                entry = {
                     "word": w["word"],
                     "start": round(offset + float(w["start"]), 3),
                     "end": round(offset + float(w["end"]), 3),
-                })
+                }
+                if w.get("speaker"):
+                    entry["speaker"] = w["speaker"]
+                all_words.append(entry)
 
             final_clip = temp_dir / f"segment_{i:03d}_final.mp4"
             clip_dur = self._get_media_duration(str(final_clip)) if final_clip.exists() else None
             offset += clip_dur if clip_dur is not None else float(getattr(seg, "duration", 0.0))
 
         return all_words
+
+    def _annotate_words_with_speakers(self, words: list, segments, temp_dir_path: Path) -> list:
+        """Attach 'speaker' ('JUNIOR'|'SENIOR') to each word using exact measured turn timelines."""
+        windows = []
+        offset = 0.0
+        for i, seg in enumerate(segments):
+            tl = getattr(seg, "speaker_timeline", None) or []
+            for turn in tl:
+                windows.append({
+                    "speaker": turn.get("speaker", ""),
+                    "start": offset + float(turn.get("start", 0.0)),
+                    "end": offset + float(turn.get("end", 0.0)),
+                })
+            final_clip = temp_dir_path / f"segment_{i:03d}_final.mp4"
+            clip_dur = self._get_media_duration(str(final_clip)) if final_clip.exists() else None
+            offset += clip_dur if clip_dur is not None else float(getattr(seg, "duration", 0.0))
+
+        if not windows:
+            return words
+
+        for w in words:
+            if w.get("speaker"):
+                continue
+            mid = (float(w["start"]) + float(w["end"])) / 2.0
+            matched = ""
+            for win in windows:
+                if win["start"] - 0.15 <= mid <= win["end"] + 0.15:
+                    matched = win["speaker"]
+                    break
+            if not matched:
+                # Nearest window fallback prevents speaker label flicker across small Whisper drift
+                nearest = min(windows, key=lambda win: min(abs(mid - win["start"]), abs(mid - win["end"])))
+                matched = nearest["speaker"]
+            w["speaker"] = matched
+        return words
 
     def _post_process_captions_and_sfx(self, video_path: str, segments, temp_dir) -> str:
         """
@@ -6496,6 +6959,7 @@ class Segment{index:03d}(Scene):
             if not words:
                 logger.warning("⚠️ No words available, skipping captions")
                 return video_path
+            words = self._annotate_words_with_speakers(words, segments, temp_dir_path)
         except Exception as e:
             logger.warning(f"⚠️ Caption timing extraction failed: {e}")
             return video_path
@@ -6582,18 +7046,20 @@ class Segment{index:03d}(Scene):
 
     def _generate_karaoke_ass(self, words: list, output_path: str,
                                video_width: int = 1080, video_height: int = 1920):
-        """Generate ASS subtitles with karaoke-style word highlighting."""
-        HIGHLIGHT_COLOR = "\\c&H0000FFFF&"   # Yellow (BGR in ASS)
+        """Generate ASS subtitles with karaoke word highlighting and JR/SR speaker badges."""
+        HIGHLIGHT_DEFAULT = "\\c&H0000FFFF&"  # Yellow (BGR)
+        HIGHLIGHT_JUNIOR = "\\c&H00FFE500&"   # Bright Cyan (BGR)
+        HIGHLIGHT_SENIOR = "\\c&H0000D7FF&"   # Warm Gold (BGR)
         NORMAL_COLOR = "\\c&H00FFFFFF&"       # White
         GROUP_SIZE = 4
-        
+
         def ass_ts(seconds):
             h = int(seconds // 3600)
             m = int((seconds % 3600) // 60)
             s = int(seconds % 60)
             cs = int((seconds % 1) * 100)
             return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
-        
+
         header = f"""[Script Info]
 Title: Karaoke Captions
 ScriptType: v4.00+
@@ -6608,27 +7074,51 @@ Style: Default,Arial,52,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,1,0,0,0,100,
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-        
+
+        # Split chunks on speaker changes so one caption line never mixes JR and SR words
+        chunks = []
+        cur_chunk = []
+        cur_spk = None
+        for w in words:
+            w_spk = (w.get("speaker") or "").upper()
+            if cur_chunk and (len(cur_chunk) >= GROUP_SIZE or w_spk != cur_spk):
+                chunks.append(cur_chunk)
+                cur_chunk = []
+            cur_chunk.append(w)
+            cur_spk = w_spk
+        if cur_chunk:
+            chunks.append(cur_chunk)
+
         events = []
-        for i in range(0, len(words), GROUP_SIZE):
-            chunk = words[i:i + GROUP_SIZE]
+        for chunk in chunks:
+            spk = (chunk[0].get("speaker") or "").upper()
+            if spk == "JUNIOR":
+                hi = HIGHLIGHT_JUNIOR
+                badge = f"{{\\fs28\\b1{HIGHLIGHT_JUNIOR}}}JUNIOR\\N{{\\fs52}}"
+            elif spk == "SENIOR":
+                hi = HIGHLIGHT_SENIOR
+                badge = f"{{\\fs28\\b1{HIGHLIGHT_SENIOR}}}SENIOR\\N{{\\fs52}}"
+            else:
+                hi = HIGHLIGHT_DEFAULT
+                badge = ""
+
             for j, active in enumerate(chunk):
                 word_start = active["start"]
                 word_end = chunk[j + 1]["start"] if j < len(chunk) - 1 else active["end"]
-                
+                if word_end <= word_start:
+                    word_end = word_start + 0.05
+
                 parts = []
                 for k, w in enumerate(chunk):
-                    if k == j:
-                        parts.append(f"{{{HIGHLIGHT_COLOR}\\b1}}{w['word'].upper()}")
-                    else:
-                        parts.append(f"{{{NORMAL_COLOR}\\b1}}{w['word'].upper()}")
-                
-                styled = " ".join(parts)
+                    color = hi if k == j else NORMAL_COLOR
+                    parts.append(f"{{{color}\\b1}}{w['word'].upper()}")
+
+                styled = badge + " ".join(parts)
                 events.append(
                     f"Dialogue: 0,{ass_ts(word_start)},{ass_ts(word_end)},"
                     f"Default,,0,0,0,,{styled}"
                 )
-        
+
         with open(output_path, "w", encoding="utf-8") as f:
             f.write(header)
             f.write("\n".join(events))
@@ -6723,7 +7213,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 "-map", "0:v", "-map", "[aout]",
                 "-c:v", "libx264", "-preset", "fast", "-crf", "23",
                 "-c:a", "aac", "-b:a", "192k",
-                "-shortest", "-movflags", "+faststart",
+                "-movflags", "+faststart",
                 os.path.abspath(output_path),
             ]
         else:
@@ -6755,7 +7245,6 @@ async def main_optimized():
     
     openrouter_key = os.getenv("OPENROUTER_API_KEY")
     groq_api_key = os.getenv("GROQ_API_KEY")
-    logger.info(f"🔑 OPENROUTER_API_KEY:{openrouter_key}")
     
     if not openrouter_key:
         raise ValueError("OPENROUTER_API_KEY environment variable is required.")
@@ -6765,7 +7254,7 @@ async def main_optimized():
         openrouter_api_key=openrouter_key,
         batch_size=5,  # Larger batches for efficiency
         max_correction_attempts=3,  # Fewer attempts for speed
-        aspect_ratio="16:9",
+        aspect_ratio="9:16",
         use_quality_pipeline=True  
     )
     
@@ -6779,7 +7268,7 @@ async def main_optimized():
         # Using the chunked method for better memory management
         result = await pipeline.generate_video_full_parallel(
             #topic="How to build a perfect website using Vibe Coding?", 
-            topic="Explain the Types of Cloud computing services with examples (IaaS, PaaS, SaaS) and their advantages and disadvantages.", 
+            topic="Python Asyncio: Efficient Video Generation Pipeline", 
             duration=60,   
         )
 

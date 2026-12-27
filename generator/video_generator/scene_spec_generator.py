@@ -9,16 +9,20 @@ a constrained specification format that enforces quality.
 The LLM generates JSON specs that are validated before code generation.
 """
 
+import ast
+import copy
 import json
 import logging
 import difflib
+import re
 from typing import List, Dict, Any, Optional, Tuple
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .scene_specification import (
     SceneSpecification, Concept, VisualMetaphor, Transformation,
     Constraints, Narration, Timing, VisualElement, TransformationStep,
-    SemanticBeat, MetaphorType, ElementType, TransformAction, Position, TextRole
+    SemanticBeat, MetaphorType, ElementType, TransformAction, Position, TextRole,
+    is_valid_color_spec,
 )
 
 logger = logging.getLogger(__name__)
@@ -82,286 +86,146 @@ METAPHOR_TAXONOMY = {
 # SCENE SPECIFICATION GENERATION PROMPT
 # =============================================================================
 
-SCENE_SPEC_GENERATION_PROMPT = '''You are directing a cinematic educational YouTube Short.
+SCENE_SPEC_GENERATION_PROMPT = '''You are an elite educational filmmaker, technical educator, narrative designer, and visual storytelling director.
 
-You have FULL creative freedom. Design the most compelling, visually rich,
-and educationally effective scene you can imagine.
+Your task is to transform the supplied technical topic into a complete, accurate, visually original educational short.
 
-Your task is to design VISUAL INTENT — how ideas should unfold visually over time.
+You are NOT generating a generic slideshow.
+You are NOT following a fixed animation template.
+You are NOT required to use code editors, boxes, arrows, cards, characters, metaphors, or camera movements.
 
-The VisualDirector system will handle choreography.
-You must decide WHAT should happen and WHY.
+Your objective is to make the viewer understand the topic as clearly and deeply as possible within the available duration.
 
-Be bold, creative, and expressive. Use any visual elements, metaphors,
-and transformation sequences that best serve the educational content.
+**Creative freedom is preserved; technical accuracy is non-negotiable.**
+A minimal, static visual and an elaborate, cinematic multi-stage simulation are BOTH excellent when they genuinely serve the teaching goal.
 
 {visual_contract_block}
 
 ---
 
-## AUTHORITY ORDER (MANDATORY — READ FIRST)
+## 1. EDUCATIONAL OBJECTIVE
+Before designing the video, determine:
+- What does the viewer currently misunderstand or not know?
+- What is the central concept and measurable learning objective?
+- Which prerequisite concepts and misconceptions matter most?
+- What should the viewer remember after watching?
+Do not attempt to explain too many unrelated concepts in one short.
 
-1. **VISUAL CONTRACT** (above) — HIGHEST AUTHORITY.  If present, every
-   entity, behavior, and transformation chain step MUST appear in your output.
-   You may NOT replace contract entities with glass_cards or labeled boxes.
-2. **Depiction Mode Rules** (below) — override layout/element defaults.
-3. **Narrative Context** — the topic and narration inform WHAT to show,
-   but the contract decides HOW to show it.
+## 2. CHOOSE THE STORY STRUCTURE (GUIDANCE, NOT MANDATORY TEMPLATES)
+Select or combine whichever structure naturally explains "{topic}":
+- `CONCEPT_DEMO`: introduce a concept and demonstrate how it works.
+- `PROCESS_SIMULATION`: show an actual system or process evolving over time.
+- `COMPARE_VS`: compare alternative approaches using meaningful criteria.
+- `TRACE_INTERNALS`: explain hidden internal mechanisms and relationships.
+- `MATH_VISUAL`: explain mathematical operations, derivations, relationships, and transformations.
+- `DEBUG_TRAP`: explain a genuine programming error, misconception, or anti-pattern.
+- `CUSTOM_STORY`: create an original narrative when existing structures are inadequate.
 
----
+## 3. TECHNICAL VERIFICATION (NON-NEGOTIABLE)
+- Verify every technical claim, exact term, input/output, execution order, state transition, mathematical equation/sign, and cause-and-effect relationship.
+- Never invent execution output. Distinguish declaration from execution; verify scope, references, mutation, and return values.
+- Ensure displayed code/equations and spoken explanation agree. If a claim cannot be confidently verified, omit it rather than presenting uncertainty as fact.
 
-## DEPICTION MODE RULES
+## 4. VISUAL STORYTELLING & ORIGINALITY
+For each scene, decide independently:
+1. What exact idea is being communicated, and what must the viewer see to understand it?
+2. Is direct technical visualization clearer than an analogy?
+3. Would animation reveal an invisible process, or would a static diagram communicate better?
+4. What visual information must persist (`continuity_in` / `continuity_out`), and when should the frame pause so the viewer can absorb it?
+Create a distinct visual language, palette, typography, composition, hierarchy, background treatment, camera behavior, and transition language suited to "{topic}". Every visual element must serve explanation, storytelling, orientation, or atmosphere — no unnecessary decoration.
 
-IF the visual contract says ``depiction_mode: simulation``:
+## 5. NARRATION, SCENE STRUCTURE & AUDIO-VISUAL SYNC
+- Single-narrator conversational teaching style: build understanding progressively, use appropriate pauses, avoid filler and unnecessary introductions.
+- Fit `{duration}s` across `{num_scenes}` scenes (~`{seconds_per_scene}s` each). Every scene must have a meaningful purpose; close the final scene (`OUTRO`) naturally with a warm **"Code Tapasya"** sign-off.
+- Visual events may anticipate, accompany, follow, or intentionally pause during narration. Sound effects are optional — never attach SFX to every important word.
+- Do NOT put stage directions or raw LaTeX markup inside spoken narration text.
 
-  ✅ DO:
-  - Use `node`, `icon_badge`, `data_packet` for entities — they MOVE.
-  - Include at least 2 motion actions (grow_from_center, slide_in, draw_arrow, pulse, bounce, morph).
-  - Show VISIBLE STATE CHANGES: entities that transform, move along paths, change color.
-  - Walk the transformation_chain in order — each step = a transformation action.
-  - Target ≥ 3 different elements in your transformation sequence.
-
-  ❌ DO NOT:
-  - Replace moving entities with `glass_card` or `boundary_box`.
-  - Use only `fade_in` + `write` — that creates a slideshow.
-  - Create a layout where all elements appear at once — build progressively.
-  - Make text labels the primary visual — text ≤ 20% of elements.
-
-IF the visual contract says ``depiction_mode: diagram`` (or no contract):
-  - You may use glass_cards, boundary_boxes, and static layouts freely.
-
----
-
-## BEHAVIOR → SPEC MAPPING (use when depiction_mode == simulation)
-
-| Behavior verb        | Spec element_type  | Spec action            |
-|----------------------|--------------------|------------------------|
-| propagate / flow     | data_packet, arrow | slide_in, draw_arrow   |
-| activate / trigger   | node, icon_badge   | pulse, grow_from_center|
-| transform / morph    | node               | morph, bounce          |
-| accumulate / grow    | progress_bar, node | grow_from_center, pulse|
-| connect / link       | arrow              | draw_arrow             |
-| emit / signal        | data_packet        | slide_in, flash        |
-| compare / contrast   | icon_badge, node   | slide_in, circumscribe |
-| evolve / change      | node               | morph, pulse           |
-
-When a contract behavior matches the left column, use the corresponding
-element_type and action from the right columns.
-
----
-
-## PRIMARY PRINCIPLE
-
-Every scene must visually THINK.
-
-The viewer should understand the idea even without audio.
-
-Motion exists to explain meaning, not decorate narration.
-
-If visuals stop communicating, redesign the scene.
-
----
-
-## VISUAL STORY MODEL
-
-Each scene follows a visual arc:
-
-1. INTRODUCE — establish the main idea clearly.
-2. DEVELOP — relationships or structure appear progressively.
-3. FOCUS — attention shifts to the key insight.
-4. HOLD — viewer understands the completed diagram.
-
-Never reveal the full diagram immediately.
-Build understanding step-by-step.
-
----
-
-## SPATIAL GOVERNANCE (MANDATORY)
-
-Design layouts for mobile viewing.
-
-Rules:
-
-- No element may exceed safe frame bounds (90% width/height).
-- Maintain clear margins from edges.
-- Primary concept = largest visual element.
-- Supporting elements scale proportionally smaller.
-- If many elements exist, distribute across space instead of shrinking excessively.
-- Readability is more important than screen coverage.
-
-Avoid overcrowding.
-
----
-
-## LAYOUT SELECTION
-
-Choose ONE layout strategy per scene based on meaning:
-
-- Comparison — opposing sides (glass_cards LEFT + RIGHT, icon_badges above each, arrow between)
-- Process — directional flow (nodes/cards LEFT→RIGHT with arrows between steps)
-- Hierarchy — top-down structure (parent glass_card TOP, children spread BOTTOM)
-- Definition — central concept with supporting details (glass_card CENTER, tag_pills/icon_badges around it)
-- Cause/Effect — connection (two elements with arrow between them)
-
-Layout must match explanation logic.
-
----
-
-## VISUAL INTERACTION PRINCIPLE
-
-Elements should influence each other.
-
-Prefer:
-- growth (grow_from_center, draw_border_then_fill)
-- connection (draw_arrow, flow between elements)
-- transformation (morph, color shift, scale change)
-- emphasis shifts (pulse, circumscribe, flash on key insight)
-
-Avoid unrelated sequential appearances.
-
-At least one meaningful interaction must occur in every CONTENT scene.
-
----
-
-## MOTION PHILOSOPHY
-
-Motion should feel continuous but calm.
-
-Use motion to guide attention:
-- introduce (grow_from_center, slide_in)
-- connect (draw_arrow, flow)
-- emphasize (pulse, circumscribe, flash)
-- reveal (zoom_out, fade_in)
-
-Avoid constant aggressive animation.
-
-Moments of stillness are allowed ONLY after understanding is achieved.
-
-HOLD all elements visible at end — NEVER FadeOut everything.
-
----
-
-## NARRATION STYLE
-
-Conversational, concise, curious.
-35-50 words per scene.
-Sound natural, not academic.
-
-Good: "So basically, think of it like this..."
-Good: "Boom! That's actually it. Simple, right?"
-Good: "Here's the thing nobody tells you about this..."
-Good: "Watch what happens when we change just ONE thing..."
-
-Bad: "Today we will explore the concept of..."
-Bad: "X is defined as a mechanism whereby..."
-Bad: "Hey there, ever wondered why..."
-Bad: "Have you ever thought about how..."
-
-## OUTRO SIGN-OFF (MANDATORY for final scene)
-
-The LAST scene (type: OUTRO) MUST end with a friendly, casual sign-off.
-Sound like you're saying bye to a friend, NOT reading a script.
-
-Good examples:
-- "That's it! Thanks for watching, and don't forget to subscribe to Code Tapasya!"
-- "That's all for now! Meet you again with more cool stuff — like and subscribe to Code Tapasya!"
-- "And there you have it! Hope this helped — drop a like and subscribe to Code Tapasya!"
-- "Pretty cool, right? Catch you in the next one — subscribe to Code Tapasya!"
-
-Bad (too formal):
-- "Thank you for watching this educational content. Please subscribe."
-- "This concludes our video. Don't forget to like and subscribe."
-
-The narration MUST mention "Code Tapasya" and feel like a friendly goodbye.
-
----
-
-## AVAILABLE VISUAL PRIMITIVES
-
-| Type | Best For | Motion? |
-|------|----------|---------|
-| `node` | Entities in processes, actors, components (styled circle/shape) | ✅ moves, morphs |
-| `data_packet` | Signals, messages, data flowing between nodes | ✅ travels paths |
-| `icon_badge` | Key symbols, status indicators (glowing badge) | ✅ pulses, transforms |
-| `arrow` | Connections, data flow, cause→effect | ✅ draws, animates |
-| `progress_bar` | Metrics, accumulation, before/after (animated fill) | ✅ fills, grows |
-| `tag_pill` | Labels, categories, keywords (rounded pill) | ⚠️ static annotation |
-| `glass_card` | Definitions, summaries (large frosted panel) — DIAGRAM ONLY | ❌ static container |
-| `code_block` | Code snippets, commands (dark editor) — DIAGRAM ONLY | ❌ static container |
-| `boundary_box` | Grouping elements together — DIAGRAM ONLY | ❌ static container |
-| `label` | Short annotations, captions, callouts | ❌ static text |
-| `checkpoint` | Validation gates, security checks | ✅ activates, glows |
-| `gate` | Access control, decision points | ✅ opens/closes |
-| `lock` | Security state, encryption status | ✅ locks/unlocks |
-
-**SIMULATION MODE**: Use `node`, `data_packet`, `icon_badge`, `arrow`, `progress_bar`.
-**DIAGRAM MODE**: You may also use `glass_card`, `boundary_box`, `code_block`.
-
-Use `medium` or `large` sizes — small elements are invisible on phones.
-Include at least 1 `arrow` in CONTENT scenes to show connections.
+## 6. OPTIONAL CAPABILITIES (NO QUOTAS!)
+Use only when they serve understanding: direct code/math scenes, multi-stage simulations, object lifecycle/transforms, updaters (`ValueTracker` / `always_redraw`), camera moves/tracking, particles, custom transitions, or intentional stillness. When an action cannot be expressed via standard transformation actions, preserve its intent in `visual_events` rather than silently discarding it.
 
 ---
 
 ## TOPIC
 "{topic}"
 {series_metadata_block}
-## TIMING
-Total: {duration} seconds
-Scenes: EXACTLY {num_scenes} scenes
-Per scene: ~{seconds_per_scene} seconds
+## TIMING & FORMAT
+Total: {duration} seconds | Scenes: {num_scenes} (~{seconds_per_scene}s each) | Aspect Ratio: {aspect_ratio} | Mode: single-narrator
 
-## ASPECT RATIO
-{aspect_ratio}
-
-## OUTPUT FORMAT (JSON Object)
-
-Return a single JSON object containing BOTH publish `metadata` (reused for YouTube Shorts + Instagram Reels) and `scenes`:
+## OUTPUT FORMAT (JSON Object — preserve all keys & enum types)
+Return ONLY a single valid JSON object (no markdown) containing `metadata`, `video`, and `scenes`:
 
 ```json
 {{
   "metadata": {{
-    "title": "Catchy YouTube Shorts title under 100 chars including #Shorts",
-    "description": "Friendly conversational description (2-4 short lines), credits Code Tapasya, encourages comments, includes 5-8 hashtags",
-    "tags": ["programming", "coding", "tutorial", "shorts", "10-15 YouTube SEO tags without #"],
-    "hashtags": ["#programming", "#coding", "#15-20 Instagram Reel hashtags with #"]
+    "title": "Accurate curiosity-driven YouTube Shorts title under 100 chars including #Shorts",
+    "description": "2-4 concise lines explaining what viewers learn, mentioning Code Tapasya naturally, inviting comments, with 5-8 relevant hashtags",
+    "tags": ["10-15 topic-specific YouTube SEO tags without #"],
+    "hashtags": ["#10-15 topic-specific Instagram Reel hashtags with #"]
+  }},
+  "video": {{
+    "learning_objective": "Clear measurable outcome for the viewer",
+    "audience_level": "beginner|intermediate|advanced",
+    "story_mode": "CONCEPT_DEMO|PROCESS_SIMULATION|COMPARE_VS|TRACE_INTERNALS|MATH_VISUAL|DEBUG_TRAP|CUSTOM_STORY",
+    "visual_style": "Art direction, palette mood, typography hierarchy suited to THIS topic",
+    "narrative_arc": "Brief 1-sentence arc across scenes",
+    "creative_direction": "How visuals and pacing evolve to make this concept memorable",
+    "technical_claims": ["Key factual invariants that must remain true"],
+    "verified_examples": ["Exact verified examples/inputs/outputs if applicable"],
+    "continuity_state": "Visual threads/objects that persist across scenes"
   }},
   "scenes": [
     {{
       "scene_id": "scene_001",
       "type": "INTRO|CONTENT|OUTRO",
+      "scene_purpose": "Role of this scene in the learning arc",
+      "narrative_intent": "Storytelling shift or reveal",
       "concept": {{
-        "idea": "What this scene communicates",
-        "pedagogical_goal": "What the viewer should understand"
+        "idea": "Core idea taught in this scene",
+        "pedagogical_goal": "What the viewer understands after watching"
       }},
+      "visual_concept": "Why this visual approach best explains the idea",
+      "visual_description": "Concrete visual experience as seen on screen",
+      "composition": {{"layout": "freeform description", "focal_point": "primary visual", "breathing_room": "caption/edge safety"}},
+      "visual_hierarchy": ["primary focus", "secondary context", "subtle detail"],
+      "camera_direction": "Static hold OR purposeful zoom/pan/track description",
+      "interaction_design": "How elements influence or respond to each other (if applicable)",
+      "animation_choreography": "Cohesive flow of timing, reveals, and intentional pauses",
+      "transition": "How this scene visually hands off to the next",
+      "continuity_in": "What carries over from the previous scene",
+      "continuity_out": "What stays or evolves into the next scene",
+      "technical_accuracy_requirements": ["Exact facts this scene must not violate"],
       "visual_metaphor": {{
         "abstract_concept": "the core idea",
-        "concrete_representation": "relatable real-world analogy",
-        "metaphor_type": "container|process_flow|relationship|state|transformation|quantity|comparison|hierarchy",
+        "concrete_representation": "analogy OR direct technical representation",
+        "metaphor_type": "direct_technical|process_flow|container|relationship|state|transformation|quantity|comparison|hierarchy|custom",
         "visual_elements": [
           {{
             "id": "elem1",
-            "element_type": "glass_card|code_block|icon_badge|tag_pill|progress_bar|node|label|boundary_box|arrow",
-            "label": "1-4 words MAX",
+            "element_type": "node|data_packet|arrow|curved_arrow_elem|dashed_line_elem|code_block|glass_card|boundary_box|icon_badge|tag_pill|progress_bar|brace_annotation|annulus_ring|sector_chart|label",
+            "label": "optional short label",
             "position": "center|top_center|bottom_center|center_left|center_right|upper_center|lower_center|upper_left|upper_right|lower_left|lower_right",
-            "size": "medium|large",
-            "color": "BLUE|GREEN|RED|YELLOW|ORANGE|PURPLE|GOLD|WHITE|TEAL"
+            "size": "small|medium|large",
+            "color": "named Manim color OR #RRGGBB hex"
           }}
         ]
       }},
       "transformation": {{
-        "type": "intro_hook|explanation|reveal|conclusion",
+        "type": "open-ended descriptor",
         "sequence": [
-          {{"action": "grow_from_center|slide_in_from_left|slide_in_from_right|draw_arrow|draw_border_then_fill|pulse|circumscribe|flash|fade_in|bounce", "target": "elem1", "narration_cue": "what narration phrase triggers this"}}
+          {{"action": "appear|fade_in|grow_from_center|slide_in|draw_arrow|move|transform|morph|pulse|circumscribe|highlight|write|flow|show_passing_flash", "target": "elem1", "duration_weight": 1.0, "description": "why this happens", "timing_cue": "optional cue"}}
         ]
       }},
+      "visual_events": [
+        {{"event_type": "updater|particle_system|camera_track|equation_morph|simulation_stage|layered_effect|custom", "description": "optional rich event", "timing_cue": "optional cue", "params": {{}}}}
+      ],
       "narration": {{
-        "text": "35-50 words, conversational tone",
+        "text": "Natural spoken narration suited to ~{seconds_per_scene}s",
         "emotion": "curiosity|tension|surprise|clarity|satisfaction|excited|dramatic|confident",
         "sound_effects": [
           {{"trigger_word": "exact word from narration text", "type": "impact|whoosh|reveal|pop|glitch|ding|click|swoosh|snap|success|warning", "intensity": "soft|medium|strong"}}
         ],
         "semantic_beats": [
-          {{"beat_phrase": "3-6 word phrase from narration", "visual_sync": "what visual event happens and why", "target_elements": ["elem1"]}}
+          {{"beat_phrase": "key phrase or explanation sentence", "visual_sync": "anticipate/accompany/follow visual event", "target_elements": ["elem1"], "sync_mode": "anticipate|accompany|follow|pause"}}
         ]
       }},
       "timing": {{ "cognitive_duration_estimate_seconds": {seconds_per_scene} }}
@@ -370,34 +234,192 @@ Return a single JSON object containing BOTH publish `metadata` (reused for YouTu
 }}
 ```
 
+Generate {num_scenes} technically accurate, visually original scenes for "{topic}" now.
+'''
+
+
+DIALOGUE_SCENE_SPEC_PROMPT = '''You are an elite educational filmmaker, technical educator, narrative designer, and visual storytelling director directing a two-voice educational short (Junior vs Senior).
+
+Your task is to transform the supplied technical topic into a complete, accurate, visually original educational short.
+
+You are NOT generating a generic slideshow.
+You are NOT following a fixed animation template.
+You are NOT required to use code editors, boxes, arrows, cards, characters, metaphors, or camera movements.
+
+Your objective is to make the viewer understand the topic as clearly and deeply as possible within the available duration.
+
+## 1. EDUCATIONAL OBJECTIVE
+Before designing the video, determine:
+- What does the viewer currently misunderstand or not know?
+- What is the central concept and one measurable learning objective?
+- Which prerequisites, insights, and misconceptions matter most?
+Do not crowd unrelated concepts into one short.
+
+## 2. CHOOSE THE STORY STRUCTURE (GUIDANCE, NOT MANDATORY TEMPLATES)
+Choose or combine whichever structure genuinely serves "{topic}" (NEVER force "Spot the Bug"!):
+1. **`CONCEPT_DEMO`** — Introduce a concept and demonstrate how it works.
+2. **`PROCESS_SIMULATION`** — Show an actual system or process evolving over time.
+3. **`COMPARE_VS`** — Compare alternative approaches using meaningful criteria.
+4. **`TRACE_INTERNALS`** — Explain hidden internal mechanisms and relationships.
+5. **`MATH_VISUAL`** — Explain mathematical operations, derivations, relationships, and transformations.
+6. **`DEBUG_TRAP`** — Explain a genuine programming error, misconception, or anti-pattern (ONLY when "{topic}" actually is one).
+7. **`CUSTOM_STORY`** — Create an original narrative when existing structures are inadequate.
+
+## 3. TECHNICAL VERIFICATION (NON-NEGOTIABLE)
+- Identify exact terminology, inputs/outputs, execution order, state transitions, equations/signs, cause-and-effect relationships, and edge cases.
+- **Mentally execute every line of code** before outputting (distinguish declaration from execution; verify scope, references, mutation, return values, and exact outputs — `primary_output` vs `secondary_output` strictly exact).
+- For math and protocols, preserve exact notation, signs, message sequence, and component responsibilities. If a claim cannot be confidently verified, omit it.
+- Displayed code/equations and spoken explanation must agree. Use a topic-appropriate `filename` (never always `bug.py`); omit `code_example` when diagrams/simulations communicate better.
+
+## 4. VISUAL STORYTELLING & ORIGINALITY
+For every scene, decide independently:
+1. What exact idea is being communicated, and what must the viewer see to understand it?
+2. Is direct technical visualization clearer than an analogy?
+3. Would animation reveal an invisible process, or would a static diagram communicate better?
+4. Would characters add genuine explanatory value?
+5. What carries over (`continuity_in`), what persists (`continuity_out`), and when should the frame pause so the viewer can absorb it?
+Create a distinct visual language, palette, typography, composition, hierarchy, background treatment, camera behavior, and transitions suited to "{topic}". Every visual element must serve explanation, storytelling, orientation, or atmosphere.
+
+{visual_contract_block}
+
 ---
 
-## QUALITY CHECK
+## 5. NARRATION DESIGN (JUNIOR vs SENIOR) & ~{duration}s PACING
+- **`JUNIOR`**: represents genuine viewer curiosity or a plausible misconception. Questions advance the explanation.
+- **`SENIOR`**: experienced, approachable engineer providing clear explanations and demonstrations. Never condescending.
+- Avoid fake disagreements, artificial interruptions, stiff filler (`"Great question!"`, `"Let's dive right in!"`, `"buddy"`, `"Indeed."`, `"Fascinating."`, `"Splendid."`), and repetitive Q&A loops. Never sacrifice technical accuracy for a punchline.
+- Target **{num_scenes} scenes**, totaling **~{duration} seconds** (do not force a rigid turn count if the topic needs a different pace; ~8–10 turns across 4 scenes works well for 60s).
+- Per-turn **`tone`**: natural 4–8 word acting direction for TTS `speechMetadata.style` (never spoken aloud).
+- Expressive punctuation and fitting inline tags ONLY from the 40 official Gemini TTS tags (use naturally; never put stage directions or raw LaTeX inside spoken text):
+  `<argh> <breath> <cackle> <cheer> <chuckle> <chuckles> <cough> <cry> <exhales> <gasp> <giggle> <groan> <growl> <grr> <grunt> <heavy breath> <hiss> <laugh> <laughter> <long pause> <moan> <pant> <pff> <phew> <scream> <short pause> <shout> <shriek> <sigh> <sighs> <sneeze> <snicker> <snort> <sob> <throat-clearing> <tsk> <whimper> <whispering> <whispers> <yawn>`
+- `pause_after_ms`: natural interjection (`"interrupt": true`) = `90`; handoff = `220`; beat before reveal = `450–550`; end of scene = `450`.
+- Visual sync may anticipate, accompany, follow, or intentionally pause during narration. Sound effects are optional — never attach SFX to every important word.
+- Final scene (`OUTRO`) bridges to the next Part if `{topic}` includes `"Part N"` and closes naturally with **`Code Tapasya`**.
 
-Before outputting, verify:
-1. Does each scene visually communicate its idea without audio?
-2. Are elements spread across at least 3 different positions per scene?
-3. Does each CONTENT scene have at least one connection (arrow) between elements?
-4. Is the diagram built progressively, not revealed all at once?
-5. Does every element label name a concept from the narration?
-6. Is narration 35-50 words per scene, conversational?
-7. Does the primary concept dominate visually?
-
-**SIMULATION-MODE ADDITIONAL CHECKS** (when visual contract depiction_mode == simulation):
-8. Are ≥ 60% of elements `node`, `data_packet`, `icon_badge`, or `arrow`? (NOT glass_card/boundary_box)
-9. Are ≥ 2 motion actions used (grow_from_center, slide_in, draw_arrow, pulse, morph, bounce)?
-10. Are ≥ 3 different elements targeted in the transformation sequence?
-11. Does each transformation_chain step from the contract have a matching spec action?
-12. Is the scene showing PROCESS + MOTION, not a labeled diagram?
+## 6. OPTIONAL VISUAL CAPABILITIES (NO QUOTAS!)
+Include rich `visual_events` (updaters, camera tracking, zoom/pan, particles, procedural FX, dynamic equations, multi-stage simulations, layered compositions, custom transitions) whenever they enhance understanding — or keep the scene explicitly static when simplicity is strongest. When an action cannot be expressed via standard transformation actions, preserve its intent in `visual_events` (do not silently discard it).
 
 ---
 
-Generate {num_scenes} scenes for "{topic}".
-Focus on visual intent and meaning. VisualDirector handles the rest.
+## TOPIC
+"{topic}"
+{series_metadata_block}
+## TIMING & FORMAT
+Total: {duration} seconds | Scenes: {num_scenes} (~{seconds_per_scene}s each) | Aspect Ratio: {aspect_ratio} | Mode: dialogue (JUNIOR vs SENIOR)
 
-REMINDER: The FINAL scene (OUTRO) narration MUST end with "Code Tapasya" sign-off and subscribe CTA!
+## OUTPUT FORMAT (JSON Object — preserve all keys & enum types)
+Return ONLY a single valid JSON object (no markdown) containing `metadata`, `video`, and `scenes`:
 
-MANDATORY: Each scene's narration MUST include 2-3 sound_effects with trigger_word matching an EXACT word from the narration text. Use: impact for emphasis, whoosh for transitions, reveal for unveils, pop for concepts, ding for takeaways.
+```json
+{{
+  "metadata": {{
+    "title": "Accurate curiosity-driven YouTube Shorts title under 100 chars including #Shorts (match story_mode — NEVER force 'Spot the Bug' unless DEBUG_TRAP!)",
+    "description": "2-4 concise lines specific to '{topic}', crediting Code Tapasya naturally, encouraging meaningful comments, plus 5-8 relevant hashtags",
+    "tags": ["10-15 topic-specific YouTube SEO tags without #"],
+    "hashtags": ["#10-15 topic-specific Instagram Reel hashtags with #"]
+  }},
+  "video": {{
+    "learning_objective": "Clear measurable outcome for the viewer",
+    "audience_level": "beginner|intermediate|advanced",
+    "story_mode": "CONCEPT_DEMO|PROCESS_SIMULATION|COMPARE_VS|TRACE_INTERNALS|MATH_VISUAL|DEBUG_TRAP|CUSTOM_STORY",
+    "visual_style": "Palette mood, typography, and visual language tailored to THIS topic",
+    "narrative_arc": "Brief arc tying all {num_scenes} scenes together",
+    "creative_direction": "What makes this video visually distinct and memorable",
+    "technical_claims": ["Key factual invariants that must remain true"],
+    "verified_examples": ["Exact verified inputs/outputs, equations, or state sequences"],
+    "continuity_state": "Elements, colors, or code snippets persisting across scenes"
+  }},
+  "scenes": [
+    {{
+      "scene_id": "scene_001",
+      "type": "INTRO|CONTENT|OUTRO",
+      "scene_purpose": "Why this scene exists in the arc",
+      "narrative_intent": "Hook, question, demonstration, contrast, reveal, or resolution",
+      "visual_concept": "Why this representation best teaches this scene",
+      "visual_description": "Concrete on-screen story viewers see",
+      "composition": {{"layout": "freeform description", "focal_point": "primary visual", "safe_area": "keep bottom 28% clear for captions"}},
+      "visual_hierarchy": ["primary focus", "secondary context", "accent detail"],
+      "camera_direction": "Static hold OR purposeful zoom/pan/tracking move",
+      "character_actions": [{{"speaker": "JUNIOR|SENIOR", "action": "optional reaction/pointer/badge cue when helpful"}}],
+      "interaction_design": "How on-screen elements affect one another (optional)",
+      "animation_choreography": "Cohesive timing, reveals, and intentional pauses",
+      "transition": "Visual handoff to the next scene",
+      "continuity_in": "What carries over from the previous scene",
+      "continuity_out": "What stays/evolves into the next scene",
+      "technical_accuracy_requirements": ["Exact facts this scene must not violate"],
+      "concept": {{
+        "idea": "Core idea of this scene",
+        "pedagogical_goal": "What the viewer realizes here"
+      }},
+      "code_example": {{
+        "story_mode": "CONCEPT_DEMO|PROCESS_SIMULATION|COMPARE_VS|TRACE_INTERNALS|MATH_VISUAL|DEBUG_TRAP|CUSTOM_STORY",
+        "filename": "topic-appropriate filename",
+        "stepper_labels": ["STEP1", "STEP2", "STEP3", "RULE"],
+        "language": "python",
+        "primary_code": "<optional 3-6 real accurate lines for THIS topic>",
+        "secondary_code": "<optional comparison/follow-up/fixed lines>",
+        "highlight_line": 1,
+        "primary_output": "<exact real output of primary_code>",
+        "secondary_output": "<exact real output of secondary_code>"
+      }},
+      "visual_metaphor": {{
+        "abstract_concept": "core idea, process, tradeoff, equation, or pitfall",
+        "concrete_representation": "direct technical visual OR analogy suited to THIS topic",
+        "metaphor_type": "direct_technical|process_flow|comparison|container|transformation|relationship|state|quantity|hierarchy|custom",
+        "visual_elements": [
+          {{
+            "id": "elem1",
+            "element_type": "code_block|glass_card|node|data_packet|icon_badge|tag_pill|arrow|curved_arrow_elem|dashed_line_elem|progress_bar|brace_annotation|annulus_ring|sector_chart|boundary_box|label",
+            "label": "short label if helpful",
+            "position": "center|top_center|upper_center|lower_center|bottom_center|center_left|center_right",
+            "size": "small|medium|large",
+            "color": "named Manim color OR #RRGGBB hex"
+          }}
+        ]
+      }},
+      "transformation": {{
+        "type": "open-ended descriptor",
+        "sequence": [
+          {{"action": "appear|fade_in|grow_from_center|slide_in_from_left|slide_in_from_right|pulse|circumscribe|flash|draw_arrow|move|transform|morph|write|flow", "target": "elem1", "duration_weight": 1.0, "description": "why", "timing_cue": "phrase or turn"}}
+        ]
+      }},
+      "visual_events": [
+        {{"event_type": "updater|particle_system|camera_track|equation_morph|simulation_stage|layered_effect|custom", "description": "optional rich event", "timing_cue": "phrase or turn", "params": {{}}}}
+      ],
+      "narration": {{
+        "turns": [
+          {{
+            "speaker": "JUNIOR",
+            "text": "Natural spoken turn advancing the explanation.",
+            "emotion": "confident|curious|surprise|clarity|excited|satisfaction",
+            "tone": "curious natural inflection, conversational pace",
+            "pause_after_ms": 220
+          }},
+          {{
+            "speaker": "SENIOR",
+            "text": "<short pause> Natural spoken response explaining clearly.",
+            "emotion": "curiosity|tension|dramatic|clarity|confident|satisfaction",
+            "tone": "calm composed delivery, clear emphasis",
+            "interrupt": false,
+            "pause_after_ms": 450
+          }}
+        ],
+        "text": "Full joined dialogue text of all turns in order",
+        "emotion": "curiosity|tension|surprise|clarity|satisfaction|confident",
+        "sound_effects": [
+          {{"trigger_word": "exact spoken word from turns (optional)", "type": "impact|whoosh|reveal|pop|glitch|ding|click|swoosh|snap|success|warning", "intensity": "soft|medium|strong"}}
+        ],
+        "semantic_beats": [
+          {{"beat_phrase": "key phrase/sentence from turns", "visual_sync": "anticipate/accompany/follow visual event", "target_elements": ["elem1"], "sync_mode": "anticipate|accompany|follow|pause", "speaker": "JUNIOR|SENIOR"}}
+        ]
+      }},
+      "timing": {{ "cognitive_duration_estimate_seconds": {seconds_per_scene} }}
+    }}
+  ]
+}}
+```
+
+Generate {num_scenes} technically accurate, visually original dialogue scenes for "{topic}" now.
 '''
 
 
@@ -414,6 +436,18 @@ class GenerationConfig:
     target_scene_duration: float = 15.0
     aspect_ratio: str = "9:16"
     video_type: str = "short"  # "short" = casual/friendly, "regular" = professional
+
+
+@dataclass
+class ValidationReport:
+    """Structured hard-error vs soft-warning validation result for one scene."""
+    scene_id: str
+    valid: bool
+    errors: List[str] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
+    score: float = 1.0
+    breakdown: Dict[str, float] = field(default_factory=dict)
+    repaired_fields: List[str] = field(default_factory=list)
 
 
 class SceneSpecGenerator:
@@ -438,6 +472,75 @@ class SceneSpecGenerator:
         self.llm_client = llm_client
         self.config = config or GenerationConfig()
         self.last_publish_metadata: Optional[Dict[str, Any]] = None
+        self.last_video_context: Optional[Dict[str, Any]] = None
+        self.last_validation_reports: List[ValidationReport] = []
+        self.last_parse_issues: List[Dict[str, Any]] = []
+
+    @staticmethod
+    def _build_semantic_contract_block(contract: dict) -> str:
+        """Render visual contract strictly as semantic invariants (NOT layout mandates)."""
+        entities = contract.get("entities", [])
+        behaviors = contract.get("behaviors", [])
+        chain = contract.get("transformation_chain", [])
+        lines = [
+            "## SEMANTIC INVARIANTS (PROTECT ACCURACY — DO NOT RESTRICT CREATIVITY)",
+            "Honor the technical roles, cause-and-effect relationships, and conceptual progression below.",
+            "You have FULL creative freedom over visual layout, artistic style, object count, animation count, metaphor vs direct view, and camera movement.",
+        ]
+        if entities:
+            ent_items = [
+                f"{e.get('type', '?')} ({e.get('semantic_role', '')})" if isinstance(e, dict) else str(e)
+                for e in entities[:10]
+            ]
+            lines.append("Key concept entities/roles: " + "; ".join(ent_items))
+        if behaviors:
+            lines.append("Conceptual behaviors to represent accurately: " + ", ".join(str(b) for b in behaviors[:10]))
+        if chain:
+            c_items = [
+                f"{s.get('from_state', '?')} -> {s.get('to_state', '?')}" if isinstance(s, dict) else str(s)
+                for s in chain[:8]
+            ]
+            lines.append("Cause-and-effect progression: " + " | ".join(c_items))
+        return "\n".join(lines)
+
+    @staticmethod
+    def _check_code_technical_consistency(spec: SceneSpecification) -> List[str]:
+        """Safe read-only static verification for code_example (never executes untrusted code)."""
+        errors: List[str] = []
+        code_ex = getattr(spec, "code_example", None)
+        if not isinstance(code_ex, dict):
+            return errors
+        lang = str(code_ex.get("language") or "python").lower()
+        p_code = code_ex.get("primary_code") or code_ex.get("buggy_code") or ""
+        s_code = code_ex.get("secondary_code") or code_ex.get("fixed_code") or ""
+        hl_line = code_ex.get("highlight_line") if code_ex.get("highlight_line") is not None else code_ex.get("bug_line")
+
+        if lang == "python":
+            for field_name, snippet in (("primary_code", p_code), ("secondary_code", s_code)):
+                if snippet and snippet.strip():
+                    try:
+                        ast.parse(snippet)
+                    except SyntaxError as exc:
+                        # Allow explicit intentional SyntaxError demos in DEBUG_TRAP mode
+                        out_txt = str(code_ex.get("primary_output") or code_ex.get("error_output") or "").lower()
+                        if not (field_name == "primary_code" and code_ex.get("story_mode") == "DEBUG_TRAP" and "syntaxerror" in out_txt):
+                            errors.append(
+                                f"code_example.{field_name} has Python SyntaxError at line {exc.lineno}: {exc.msg}"
+                            )
+        if hl_line is not None and p_code:
+            line_count = len(p_code.splitlines())
+            if hl_line < 1 or hl_line > line_count:
+                errors.append(
+                    f"code_example.highlight_line ({hl_line}) out of bounds for {line_count}-line primary_code"
+                )
+        if code_ex.get("story_mode") == "DEBUG_TRAP":
+            p_out = str(code_ex.get("primary_output") or code_ex.get("error_output") or "").strip()
+            s_out = str(code_ex.get("secondary_output") or code_ex.get("fixed_output") or "").strip()
+            if p_code and s_code and p_code.strip() == s_code.strip():
+                errors.append("DEBUG_TRAP primary_code and secondary_code are identical")
+            if p_out and s_out and p_out == s_out:
+                errors.append("DEBUG_TRAP primary_output and secondary_output are identical")
+        return errors
     
     def generate_specifications(
         self,
@@ -445,6 +548,7 @@ class SceneSpecGenerator:
         total_duration: int,
         visual_contracts: Optional[List[dict]] = None,
         series_context: Optional[dict] = None,
+        dialogue_mode: Optional[bool] = None,
     ) -> Tuple[List[SceneSpecification], List[str]]:
         """
         Generate scene specifications for a topic.
@@ -455,13 +559,24 @@ class SceneSpecGenerator:
             visual_contracts: Optional list of visual contract dicts (one per segment).
                 When provided, the FIRST contract's depiction_mode and entities
                 are injected as HIGHEST AUTHORITY at the top of the prompt.
+            series_context: Optional weekly-plan series metadata dict.
+            dialogue_mode: Override Option B 2-voice Spot-the-Bug mode (defaults to env config).
             
         Returns:
             Tuple of (list of validated specs, list of error messages)
         """
-        # Calculate scene count - FORCE 3 scenes minimum for Intro/Content/Outro if short
-        if getattr(self.config, 'video_type', 'short') == 'short' and total_duration < 60:
-             num_scenes = 3 # Intro, Content, Outro
+        if dialogue_mode is None:
+            try:
+                from ..model_config import DIALOGUE_MODE_ENABLED
+                dialogue_mode = DIALOGUE_MODE_ENABLED
+            except ImportError:
+                dialogue_mode = True
+
+        # Calculate scene count — Option B needs its full 4-scene arc (Hook → Break → Fix → Rule)
+        if dialogue_mode and total_duration >= 45:
+            num_scenes = 4
+        elif getattr(self.config, 'video_type', 'short') == 'short' and total_duration < 60:
+            num_scenes = 3  # Intro, Content, Outro
         else:
             num_scenes = max(3, min(
                 self.config.max_scenes,
@@ -470,32 +585,37 @@ class SceneSpecGenerator:
             
         seconds_per_scene = total_duration / num_scenes
         
-        logger.info(f"🎭 Generating specs for '{topic}' ({total_duration}s)")
+        logger.info(
+            f"🎭 Generating {'DIALOGUE (Option B: JR vs SR)' if dialogue_mode else 'single-voice'} "
+            f"specs for '{topic}' ({total_duration}s)"
+        )
         logger.info(f"   Target: {num_scenes} scenes (~{seconds_per_scene:.1f}s each)")
         logger.info(f"   Style: {getattr(self.config, 'video_type', 'short').upper()} (Head/Tail enforced)")
 
-        # ── Build visual contract prompt block ──
+        # ── Build semantic invariant contract block (never forces layout/quotas) ──
         visual_contract_block = ""
-        if visual_contracts:
-            try:
-                from .visual_validation import contract_prompt_block
-                # Use the first contract as the global authority for all scenes
-                primary_contract = visual_contracts[0] if visual_contracts else {}
-                if primary_contract:
-                    visual_contract_block = contract_prompt_block(primary_contract)
-                    mode = primary_contract.get("depiction_mode", "simulation")
-                    logger.info(
-                        f"🔒 Visual contract injected into spec prompt "
-                        f"(depiction_mode={mode}, "
-                        f"entities={len(primary_contract.get('entities', []))}, "
-                        f"behaviors={len(primary_contract.get('behaviors', []))})"
-                    )
-            except Exception as e:
-                logger.warning(f"⚠️ Could not inject visual contract into prompt: {e}")
-        
+        if dialogue_mode:
+            visual_contract_block = (
+                "(Adaptive Junior vs Senior dialogue mode — choose the story_mode and visual "
+                "approach that genuinely serve the topic; no forced template or quotas.)"
+            )
+        elif visual_contracts:
+            primary_contract = visual_contracts[0] if visual_contracts else {}
+            if primary_contract:
+                visual_contract_block = self._build_semantic_contract_block(primary_contract)
+                mode = primary_contract.get("depiction_mode", "simulation")
+                logger.info(
+                    f"🔒 Semantic invariants injected (source depiction_mode={mode}, "
+                    f"entities={len(primary_contract.get('entities', []))}, "
+                    f"behaviors={len(primary_contract.get('behaviors', []))})"
+                )
+
         self.last_publish_metadata = None
+        self.last_video_context = None
+        self.last_validation_reports = []
+        self.last_parse_issues = []
         if not visual_contract_block:
-            visual_contract_block = "(No visual contract provided — use your best judgment for depiction mode.)"
+            visual_contract_block = "(No external semantic invariants provided — design freely for accuracy and clarity.)"
 
         series_metadata_block = ""
         if series_context and series_context.get("part_number"):
@@ -510,8 +630,9 @@ class SceneSpecGenerator:
                 f"- `metadata.description` should mention this is Part {pn}/{tp} of the series.\n"
             )
         
-        # Build prompt
-        prompt = SCENE_SPEC_GENERATION_PROMPT.format(
+        # Build prompt (Option B dialogue prompt or single-voice fallback)
+        prompt_template = DIALOGUE_SCENE_SPEC_PROMPT if dialogue_mode else SCENE_SPEC_GENERATION_PROMPT
+        prompt = prompt_template.format(
             topic=topic,
             duration=total_duration,
             num_scenes=num_scenes,
@@ -534,11 +655,12 @@ class SceneSpecGenerator:
             
             logger.info(f"📥 Received response: {len(response)} chars")
             
-            # Parse JSON payload (supports {"metadata": ..., "scenes": [...]} or legacy [...])
-            specs_data, raw_metadata = self._extract_json_payload(response)
+            # Parse JSON payload (supports {"metadata", "video", "scenes"}, {"metadata", "scenes"}, or legacy [...])
+            specs_data, raw_metadata, raw_video_ctx = self._extract_json_full_payload(response)
             self.last_publish_metadata = self._normalize_publish_metadata(
                 raw_metadata, topic, series_context
             )
+            self.last_video_context = raw_video_ctx if isinstance(raw_video_ctx, dict) else None
             if self.last_publish_metadata:
                 logger.info(
                     f"📦 Extracted publish metadata from scene specs "
@@ -546,37 +668,61 @@ class SceneSpecGenerator:
                     f"tags={len(self.last_publish_metadata['tags'])}, "
                     f"hashtags={len(self.last_publish_metadata['hashtags'])})"
                 )
+            if self.last_video_context:
+                logger.info(
+                    f"🎬 Extracted video creative envelope "
+                    f"(story_mode={self.last_video_context.get('story_mode', '?')}, "
+                    f"audience={self.last_video_context.get('audience_level', '?')})"
+                )
             logger.info(f"✅ Parsed {len(specs_data)} scene specifications from JSON")
             
-            # Convert to SceneSpecification objects and validate
+            # Parse, run hard validation + safe targeted repair (never truncates valid creative work)
             specs = []
             all_errors = []
+            validator = SpecificationValidator(strict_mode=False)
             
             for i, spec_data in enumerate(specs_data):
                 try:
-                    # Enforce timing match
-                    if "timing" not in spec_data:
-                        spec_data["timing"] = {}
-                    spec_data["timing"]["cognitive_duration_estimate_seconds"] = seconds_per_scene
-
-                    # ── SIMULATION AUTHORITY: patch spec before parsing ──
-                    contract_i = None
-                    if visual_contracts:
-                        contract_i = (
-                            visual_contracts[i]
-                            if i < len(visual_contracts)
-                            else visual_contracts[0]
+                    if not isinstance(spec_data, dict):
+                        all_errors.append(
+                            f"Scene {i+1}: Expected scene object dict, got {type(spec_data).__name__}"
                         )
-                    # CREATIVE FREEDOM MODE: Simulation integrity enforcement DISABLED
-                    # Letting LLM have full creative control over element types and spec structure
-                    if contract_i and contract_i.get("depiction_mode") == "simulation":
-                        logger.info(f"🎨 Spec {i+1}: Creative freedom mode — no enforcement applied")
+                        continue
+                    spec_copy = copy.deepcopy(spec_data)
+                    if "timing" not in spec_copy or not isinstance(spec_copy.get("timing"), dict):
+                        spec_copy["timing"] = {}
+                    spec_copy["timing"].setdefault("cognitive_duration_estimate_seconds", seconds_per_scene)
+                    if float(spec_copy["timing"].get("cognitive_duration_estimate_seconds") or 0) <= 0:
+                        spec_copy["timing"]["cognitive_duration_estimate_seconds"] = seconds_per_scene
 
-                    # SIMPLIFIED: Skip validation - Gemini interprets specs creatively
-                    # Validation was causing noise without improving output quality
-                    spec = self._parse_spec(spec_data, i)
+                    spec = self._parse_spec(spec_copy, i, video_context=self.last_video_context)
+                    is_valid, hard_errors, soft_warnings = spec.validate_detailed()
+                    tech_errors = self._check_code_technical_consistency(spec)
+                    repaired_fields: List[str] = []
+
+                    if not is_valid:
+                        repaired_spec, repaired_fields = self._repair_spec_data(spec_copy, i, hard_errors, video_context=self.last_video_context)
+                        if repaired_spec is not None:
+                            spec = repaired_spec
+                            is_valid, hard_errors, soft_warnings = spec.validate_detailed()
+                            tech_errors = self._check_code_technical_consistency(spec)
+                            logger.info(
+                                f"🔧 Scene {i+1} targeted repair applied: {', '.join(repaired_fields) or 'normalized'}"
+                            )
+
+                    combined_errors = hard_errors + tech_errors
+                    if combined_errors:
+                        all_errors.extend([f"Scene {i+1}: {e}" for e in combined_errors])
+
+                    report = validator.inspect_single(spec, extra_errors=tech_errors, extra_warnings=soft_warnings)
+                    report.repaired_fields = repaired_fields
+                    self.last_validation_reports.append(report)
+
                     specs.append(spec)
-                    logger.debug(f"✅ Scene {i+1} parsed and added")
+                    logger.debug(
+                        f"✅ Scene {i+1} parsed (valid={report.valid}, score={report.score:.2f}, "
+                        f"warnings={len(report.warnings)})"
+                    )
                         
                 except Exception as e:
                     all_errors.append(f"Scene {i+1}: Failed to parse - {str(e)}")
@@ -588,18 +734,30 @@ class SceneSpecGenerator:
             return [], [f"Generation failed: {str(e)}"]
 
     def _log_generated_narration(self, response_text: str):
-        """Extract and log narration for analysis."""
+        """Extract and log narration (or JR/SR dialogue turns) for analysis."""
         try:
             logger.info("📜 --- GENERATED NARRATION ANALYSIS ---")
             import re
-            narrations = re.findall(r'"text":\s*"(.*?)"', response_text)
-            for i, text in enumerate(narrations):
-                logger.info(f"   Scene {i+1}: \"{text}\"")
-                if i == 0: logger.info("   (Check: Is this a good hook?)")
-                if i == len(narrations)-1: logger.info("   (Check: Is this a good wrap-up?)")
+            turn_matches = re.findall(
+                r'"speaker"\s*:\s*"(JUNIOR|SENIOR)"[^}]*?"text"\s*:\s*"((?:\\.|[^"\\])*)"',
+                response_text,
+                flags=re.IGNORECASE | re.DOTALL,
+            )
+            if turn_matches:
+                for i, (spk, txt) in enumerate(turn_matches):
+                    clean = txt.replace('\\"', '"').replace("\\n", " ")
+                    logger.info(f"   Turn {i+1} [{spk.upper()}]: \"{clean}\"")
+            else:
+                narrations = re.findall(r'"text":\s*"(.*?)"', response_text)
+                for i, text in enumerate(narrations):
+                    logger.info(f"   Scene {i+1}: \"{text}\"")
+                    if i == 0:
+                        logger.info("   (Check: Is this a good hook?)")
+                    if i == len(narrations) - 1:
+                        logger.info("   (Check: Is this a good wrap-up?)")
             logger.info("----------------------------------------")
         except Exception:
-            pass # Don't fail if logging fails
+            pass  # Don't fail if logging fails
     
     @staticmethod
     def _find_balanced_json(text: str, start_idx: int, open_ch: str, close_ch: str) -> int:
@@ -627,24 +785,25 @@ class SceneSpecGenerator:
                     return i + 1
         return -1
 
-    def _extract_json_payload(
+    def _extract_json_full_payload(
         self, response: str
-    ) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
-        """Extract (scenes, metadata) from {"metadata": ..., "scenes": [...]} or legacy [...]."""
-        import re
-
+    ) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        """Extract (scenes, metadata, video_context) using string-literal-aware JSON parsing."""
         if not response:
             raise ValueError("Empty response from LLM")
 
         def _unwrap(obj):
             if isinstance(obj, dict) and isinstance(obj.get("scenes"), list):
                 meta = obj.get("metadata")
-                return obj["scenes"], meta if isinstance(meta, dict) else None
+                vctx = obj.get("video") if isinstance(obj.get("video"), dict) else (
+                    obj.get("video_context") if isinstance(obj.get("video_context"), dict) else None
+                )
+                return obj["scenes"], meta if isinstance(meta, dict) else None, vctx
             if isinstance(obj, list):
-                return obj, None
+                return obj, None, None
             return None
 
-        # Strategy 1: fenced ```json ... ``` block
+        # Strategy 1: fenced ```json ... ``` blocks
         for match in re.finditer(r'```(?:json)?\s*([\s\S]*?)\s*```', response):
             candidate = match.group(1).strip()
             if not candidate.startswith(("{", "[")):
@@ -657,7 +816,7 @@ class SceneSpecGenerator:
                 except json.JSONDecodeError:
                     continue
 
-        # Strategy 2: outermost { ... } object (when wrapper object comes before bare array)
+        # Strategy 2: balanced outermost { ... } (ignores braces inside quoted strings!)
         cleaned = re.sub(r'```(?:json)?', '', response).strip()
         obj_start = cleaned.find("{")
         arr_start = cleaned.find("[")
@@ -673,8 +832,15 @@ class SceneSpecGenerator:
                     except json.JSONDecodeError:
                         continue
 
-        # Strategy 3: legacy JSON array fallback
-        return self._extract_json(response), None
+        # Strategy 3: balanced JSON array fallback
+        return self._extract_json(response), None, None
+
+    def _extract_json_payload(
+        self, response: str
+    ) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        """Backward-compatible wrapper returning (scenes, metadata)."""
+        scenes, meta, _vctx = self._extract_json_full_payload(response)
+        return scenes, meta
 
     @staticmethod
     def _normalize_publish_metadata(
@@ -790,36 +956,20 @@ class SceneSpecGenerator:
         response_cleaned = re.sub(r'```(?:json)?', '', response)
         response_cleaned = response_cleaned.strip()
         
-        # Strategy 3: Find the outermost [ ... ] pair
+        # Strategy 3: Balanced [ ... ] pair (string-literal-aware)
         start = response_cleaned.find("[")
         if start != -1:
-            # Find matching closing bracket
-            bracket_count = 0
-            end = -1
-            for i, char in enumerate(response_cleaned[start:], start):
-                if char == '[':
-                    bracket_count += 1
-                elif char == ']':
-                    bracket_count -= 1
-                    if bracket_count == 0:
-                        end = i + 1
-                        break
-            
+            end = self._find_balanced_json(response_cleaned, start, "[", "]")
             if end > start:
                 json_str = response_cleaned[start:end]
                 logger.debug(f"✅ Extracted JSON array from position {start} to {end}")
-                try:
-                    return json.loads(json_str)
-                except json.JSONDecodeError as e:
-                    logger.warning(f"⚠️ Extracted JSON invalid: {e}")
-                    logger.debug(f"🔍 Attempted JSON (first 300 chars): {json_str[:300]}")
-                    
-                    # Strategy 4: Try to fix common JSON issues
-                    json_str_fixed = self._fix_common_json_issues(json_str)
+                for raw_text in (json_str, self._fix_common_json_issues(json_str)):
                     try:
-                        return json.loads(json_str_fixed)
-                    except json.JSONDecodeError:
-                        pass
+                        parsed = json.loads(raw_text)
+                        if isinstance(parsed, list):
+                            return parsed
+                    except json.JSONDecodeError as e:
+                        logger.debug(f"🔍 JSON array attempt failed: {e}")
         
         # Log failure details
         logger.error(f"❌ Could not extract JSON from response")
@@ -848,26 +998,17 @@ class SceneSpecGenerator:
             except json.JSONDecodeError:
                 pass
 
-        # Strategy 2: First { ... } pair (outermost)
+        # Strategy 2: Balanced { ... } pair (string-literal-aware)
         start = response.find("{")
         if start != -1:
-            depth = 0
-            end = -1
-            for idx, ch in enumerate(response[start:], start):
-                if ch == "{":
-                    depth += 1
-                elif ch == "}":
-                    depth -= 1
-                    if depth == 0:
-                        end = idx + 1
-                        break
+            end = self._find_balanced_json(response, start, "{", "}")
             if end > start:
-                try:
-                    return json.loads(response[start:end])
-                except json.JSONDecodeError:
-                    fixed = self._fix_common_json_issues(response[start:end])
+                obj_str = response[start:end]
+                for raw_text in (obj_str, self._fix_common_json_issues(obj_str)):
                     try:
-                        return json.loads(fixed)
+                        parsed = json.loads(raw_text)
+                        if isinstance(parsed, dict):
+                            return parsed
                     except json.JSONDecodeError:
                         pass
 
@@ -920,27 +1061,33 @@ class SceneSpecGenerator:
         "VIOLET": "PURPLE",
     }
     
-    def _sanitize_color(self, color: str) -> str:
-        """Ensure color is from allowed Manim palette."""
+    def _record_parse_issue(self, field_path: str, raw_value: Any, message: str, severity: str = "warning"):
+        """Record explicit parse diagnostic rather than silently swallowing invalid values."""
+        self.last_parse_issues.append({
+            "field": field_path,
+            "value": raw_value,
+            "severity": severity,
+            "message": message,
+        })
+
+    def _sanitize_color(self, color: str, field_path: str = "color") -> str:
+        """Accept valid Manim palette colors and #RGB/#RRGGBB hex; flag unknown colors explicitly."""
         if not color:
             return "BLUE"
-        
-        # Handle list values (LLM sometimes returns lists)
         if isinstance(color, list):
             color = color[0] if color else "BLUE"
-        
-        # Ensure string
-        color = str(color)
-        color_upper = color.upper()
-        if color_upper in self.ALLOWED_COLORS:
-            return color_upper
-        # Try fallback mapping
+        color_str = str(color).strip()
+        if is_valid_color_spec(color_str):
+            return color_str if color_str.startswith("#") else color_str.upper()
+        color_upper = color_str.upper()
         if color_upper in self.COLOR_FALLBACKS:
-            logger.debug(f"🎨 Color '{color}' mapped to '{self.COLOR_FALLBACKS[color_upper]}'")
-            return self.COLOR_FALLBACKS[color_upper]
-        # Default fallback
-        logger.warning(f"⚠️ Unknown color '{color}', defaulting to BLUE")
-        return "BLUE"
+            mapped = self.COLOR_FALLBACKS[color_upper]
+            self._record_parse_issue(field_path, color_str, f"Mapped color alias '{color_str}' -> '{mapped}'", "info")
+            return mapped
+        # Preserve original invalid color string so hard validation surfaces it clearly!
+        self._record_parse_issue(field_path, color_str, f"Unsupported color '{color_str}'", "error")
+        logger.warning(f"⚠️ Unsupported color '{color_str}' at {field_path} (preserved for validation)")
+        return color_str
     
     # =========================================================================
     # ROBUST ENUM PARSING WITH ALIAS MAPPINGS
@@ -1209,210 +1356,443 @@ class SceneSpecGenerator:
         logger.debug(f"🔄 Unknown action '{value}', using APPEAR")
         return TransformAction.APPEAR
     
-    def _parse_spec(self, data: Dict[str, Any], index: int) -> SceneSpecification:
-        """Parse a single spec from dictionary data with robust fallbacks."""
-        
-        # Parse visual elements with safe enum parsing
+    def _parse_spec(
+        self,
+        data: Dict[str, Any],
+        index: int,
+        video_context: Optional[Dict[str, Any]] = None,
+    ) -> SceneSpecification:
+        """Parse a single scene spec preserving creative fields and flagging invalid values explicitly."""
+        extension_events: List[Dict[str, Any]] = []
+        raw_events = data.get("visual_events") or data.get("extension_events") or []
+        if isinstance(raw_events, list):
+            for ev in raw_events:
+                if isinstance(ev, dict):
+                    extension_events.append(copy.deepcopy(ev))
+
+        vm_data = data.get("visual_metaphor", {}) if isinstance(data.get("visual_metaphor"), dict) else {}
         visual_elements = []
-        for elem_data in data.get("visual_metaphor", {}).get("visual_elements", []):
-            visual_elements.append(VisualElement(
-                id=self._safe_get_string(elem_data.get("id"), f"elem_{index}_{len(visual_elements)}"),
-                element_type=self._safe_parse_element_type(elem_data.get("element_type", "node")),
-                label=self._safe_get_string(elem_data.get("label"), None),
-                color=self._sanitize_color(elem_data.get("color", "BLUE")),
-                position=self._safe_parse_position(elem_data.get("position")) if elem_data.get("position") else None,
-                relative_to=self._safe_get_string(elem_data.get("relative_to"), None),
-                size=self._safe_get_string(elem_data.get("size"), "medium")
-            ))
-        
-        # Parse transformation steps with safe enum parsing
+        raw_elements = vm_data.get("visual_elements", [])
+        if isinstance(raw_elements, list):
+            for elem_data in raw_elements:
+                if not isinstance(elem_data, dict):
+                    self._record_parse_issue(f"scene[{index}].visual_elements", elem_data, "Element entry must be an object", "error")
+                    continue
+                elem_id = self._safe_get_string(elem_data.get("id"), f"elem_{index}_{len(visual_elements)}")
+                raw_etype = elem_data.get("element_type", "node")
+                if raw_etype:
+                    et_low = str(raw_etype[0] if isinstance(raw_etype, list) and raw_etype else raw_etype).lower().strip()
+                    if et_low not in {e.value for e in ElementType} and et_low not in self.ELEMENT_TYPE_ALIASES:
+                        self._record_parse_issue(
+                            f"scene[{index}].elements.{elem_id}.element_type",
+                            raw_etype,
+                            f"Unsupported element_type '{raw_etype}' — preserved as extension event",
+                            "warning",
+                        )
+                        extension_events.append({
+                            "event_type": "custom_element",
+                            "description": f"Custom element '{elem_id}' of type '{raw_etype}': {elem_data.get('label', '')}",
+                            "params": copy.deepcopy(elem_data),
+                        })
+                raw_pos = elem_data.get("position")
+                parsed_pos = None
+                if raw_pos:
+                    pos_low = str(raw_pos[0] if isinstance(raw_pos, list) and raw_pos else raw_pos).lower().strip().replace(" ", "_")
+                    if (
+                        not (isinstance(raw_pos, list) and len(raw_pos) >= 2 and all(isinstance(v, (int, float)) for v in raw_pos[:2]))
+                        and pos_low not in {p.value for p in Position}
+                        and pos_low not in self.POSITION_ALIASES
+                    ):
+                        self._record_parse_issue(
+                            f"scene[{index}].elements.{elem_id}.position",
+                            raw_pos,
+                            f"Unknown position '{raw_pos}'",
+                            "warning",
+                        )
+                    parsed_pos = self._safe_parse_position(raw_pos)
+                visual_elements.append(VisualElement(
+                    id=elem_id,
+                    element_type=self._safe_parse_element_type(raw_etype),
+                    label=self._safe_get_string(elem_data.get("label"), None),
+                    color=self._sanitize_color(
+                        elem_data.get("color", "BLUE"),
+                        field_path=f"scene[{index}].elements.{elem_id}.color",
+                    ),
+                    position=parsed_pos,
+                    relative_to=self._safe_get_string(elem_data.get("relative_to"), None),
+                    size=self._safe_get_string(elem_data.get("size"), "medium")
+                ))
+
+        # Parse transformation steps without silently flattening custom/extension actions
+        tr_data = data.get("transformation", {}) if isinstance(data.get("transformation"), dict) else {}
         transformation_steps = []
-        for step_data in data.get("transformation", {}).get("sequence", []):
-            transformation_steps.append(TransformationStep(
-                action=self._safe_parse_action(step_data.get("action", "appear")),
-                target=self._safe_get_string(step_data.get("target"), ""),
-                to_position=self._safe_parse_position(step_data.get("to_position")) if step_data.get("to_position") else None,
-                to_element=self._safe_get_string(step_data.get("to_element"), None),
-                relative_to=self._safe_get_string(step_data.get("relative_to"), None),
-                duration_weight=step_data.get("duration_weight", 1.0)
-            ))
-        
-        # GUARANTEED FALLBACK: If no transformations, auto-generate for each element
-        if not transformation_steps and visual_elements:
-            logger.info(f"🔧 Auto-generating fallback transformations for {len(visual_elements)} elements")
-            for elem in visual_elements:
-                # Entry animation
+        raw_seq = tr_data.get("sequence", [])
+        valid_action_vals = {a.value for a in TransformAction}
+        if isinstance(raw_seq, list):
+            for step_idx, step_data in enumerate(raw_seq):
+                if not isinstance(step_data, dict):
+                    continue
+                raw_act = step_data.get("action", "appear")
+                act_low = str(raw_act[0] if isinstance(raw_act, list) and raw_act else raw_act).lower().strip().replace(" ", "_")
+                if act_low not in valid_action_vals and act_low not in self.ACTION_ALIASES:
+                    # Preserve custom/creative action faithfully in extension_events rather than losing intent!
+                    self._record_parse_issue(
+                        f"scene[{index}].transformation.sequence[{step_idx}].action",
+                        raw_act,
+                        f"Custom action '{raw_act}' preserved in extension_events",
+                        "warning",
+                    )
+                    extension_events.append({
+                        "event_type": "custom_action",
+                        "description": f"{raw_act} on '{step_data.get('target', '')}'",
+                        "timing_cue": step_data.get("timing_cue") or step_data.get("narration_cue"),
+                        "params": copy.deepcopy(step_data),
+                    })
+                    continue
                 transformation_steps.append(TransformationStep(
-                    action=TransformAction.APPEAR,
-                    target=elem.id,
-                    duration_weight=1.0
+                    action=self._safe_parse_action(raw_act),
+                    target=self._safe_get_string(step_data.get("target"), ""),
+                    to_position=self._safe_parse_position(step_data.get("to_position")) if step_data.get("to_position") else None,
+                    to_element=self._safe_get_string(step_data.get("to_element"), None),
+                    relative_to=self._safe_get_string(step_data.get("relative_to"), None),
+                    duration_weight=step_data.get("duration_weight", 1.0),
+                    description=self._safe_get_string(step_data.get("description"), None),
+                    timing_cue=self._safe_get_string(step_data.get("timing_cue") or step_data.get("narration_cue"), None),
+                    params=step_data.get("params") if isinstance(step_data.get("params"), dict) else None,
                 ))
-            # Add emphasis for first element
-            if visual_elements:
-                transformation_steps.append(TransformationStep(
-                    action=TransformAction.HIGHLIGHT,
-                    target=visual_elements[0].id,
-                    duration_weight=0.5
-                ))
-        
-        # Parse semantic beats
+
+        # NO forced auto-generated APPEAR/HIGHLIGHT steps — creative silence/choreography is respected!
+
+        # Parse phrase-level semantic beats (with optional sync_mode + speaker)
+        narr_data = data.get("narration", {}) if isinstance(data.get("narration"), dict) else {}
         semantic_beats = []
-        for beat_data in data.get("narration", {}).get("semantic_beats", []):
-            # Safely get target_elements as list of strings
-            target_elems = beat_data.get("target_elements", [])
-            if not isinstance(target_elems, list):
-                target_elems = [target_elems] if target_elems else []
-            # Convert any nested lists to strings
-            safe_targets = []
-            for t in target_elems:
-                if isinstance(t, list):
-                    safe_targets.append(str(t[0]) if t else "")
+        raw_beats = narr_data.get("semantic_beats", [])
+        if isinstance(raw_beats, list):
+            for beat_data in raw_beats:
+                if not isinstance(beat_data, dict):
+                    continue
+                target_elems = beat_data.get("target_elements", [])
+                if not isinstance(target_elems, list):
+                    target_elems = [target_elems] if target_elems else []
+                safe_targets = [
+                    str(t[0]) if isinstance(t, list) and t else str(t)
+                    for t in target_elems
+                    if (isinstance(t, list) and t) or (not isinstance(t, list) and t)
+                ]
+                sync_mode = str(beat_data.get("sync_mode") or "accompany").strip().lower()
+                if sync_mode not in ("anticipate", "accompany", "follow", "pause"):
+                    sync_mode = "accompany"
+                semantic_beats.append(SemanticBeat(
+                    beat_phrase=self._safe_get_string(beat_data.get("beat_phrase"), ""),
+                    visual_sync=self._safe_get_string(beat_data.get("visual_sync"), ""),
+                    target_elements=safe_targets,
+                    sync_mode=sync_mode,
+                    speaker=self._safe_get_string(beat_data.get("speaker"), None),
+                ))
+
+        # Parse optional Option B dialogue turns & normalize speaker labels
+        raw_turns = narr_data.get("turns") or []
+        parsed_turns: List[Dict[str, Any]] = []
+        if isinstance(raw_turns, list):
+            for t in raw_turns:
+                if not isinstance(t, dict):
+                    continue
+                t_text = str(t.get("text") or "").strip()
+                if not t_text:
+                    continue
+                raw_spk = str(t.get("speaker") or "").strip().upper()
+                if raw_spk in ("JR", "JUNIOR", "DEV", "HOST", "SPEAKER_1", "SPEAKER 1", "A"):
+                    spk = "JUNIOR"
+                elif raw_spk in ("SR", "SENIOR", "MENTOR", "LEAD", "SPEAKER_2", "SPEAKER 2", "B"):
+                    spk = "SENIOR"
                 else:
-                    safe_targets.append(str(t) if t else "")
-            
-            semantic_beats.append(SemanticBeat(
-                beat_phrase=self._safe_get_string(beat_data.get("beat_phrase"), ""),
-                visual_sync=self._safe_get_string(beat_data.get("visual_sync"), ""),
-                target_elements=safe_targets
-            ))
-        
-        # Construct specification
+                    spk = "SENIOR" if (parsed_turns and parsed_turns[-1]["speaker"] == "JUNIOR") else "JUNIOR"
+                pause_val = t.get("pause_after_ms")
+                try:
+                    pause_ms = int(pause_val) if pause_val is not None else None
+                    if pause_ms is not None:
+                        pause_ms = max(60, min(800, pause_ms))
+                except (TypeError, ValueError):
+                    pause_ms = None
+                turn_obj: Dict[str, Any] = {
+                    "speaker": spk,
+                    "text": t_text,
+                    "emotion": str(t.get("emotion") or narr_data.get("emotion") or "neutral").strip().lower(),
+                }
+                if t.get("interrupt"):
+                    turn_obj["interrupt"] = True
+                tone_str = str(t.get("tone") or "").strip()
+                if tone_str:
+                    turn_obj["tone"] = tone_str[:120]
+                if pause_ms is not None:
+                    turn_obj["pause_after_ms"] = pause_ms
+                parsed_turns.append(turn_obj)
+
+        narration_text = str(narr_data.get("text") or "").strip()
+        if parsed_turns:
+            # Always keep narration.text synchronized with the exact spoken turns
+            narration_text = " ".join(t["text"] for t in parsed_turns)
+
+        # Adaptive code_example (supports all story modes + legacy keys)
+        raw_code = data.get("code_example")
+        code_example: Optional[Dict[str, Any]] = None
+        if isinstance(raw_code, dict):
+            primary_code = str(raw_code.get("primary_code") or raw_code.get("buggy_code") or "").strip()
+            secondary_code = str(raw_code.get("secondary_code") or raw_code.get("fixed_code") or "").strip()
+            if primary_code or secondary_code:
+                hl_raw = raw_code.get("highlight_line")
+                if hl_raw is None:
+                    hl_raw = raw_code.get("bug_line")
+                try:
+                    highlight_line = int(hl_raw) if hl_raw is not None else None
+                except (TypeError, ValueError):
+                    highlight_line = None
+                raw_mode = str(raw_code.get("story_mode") or "").strip().upper()
+                valid_modes = {
+                    "CONCEPT_DEMO", "PROCESS_SIMULATION", "COMPARE_VS",
+                    "TRACE_INTERNALS", "MATH_VISUAL", "DEBUG_TRAP", "CUSTOM_STORY",
+                }
+                story_mode = raw_mode if raw_mode in valid_modes else "CONCEPT_DEMO"
+                raw_steps = raw_code.get("stepper_labels")
+                stepper_labels = (
+                    [str(s).strip().upper()[:10] for s in raw_steps[:4] if str(s).strip()]
+                    if isinstance(raw_steps, list)
+                    else []
+                )
+                primary_out = str(raw_code.get("primary_output") or raw_code.get("error_output") or "").strip()
+                secondary_out = str(raw_code.get("secondary_output") or raw_code.get("fixed_output") or "").strip()
+                code_example = {
+                    "story_mode": story_mode,
+                    "filename": str(raw_code.get("filename") or ("bug.py" if story_mode == "DEBUG_TRAP" else "demo.py")).strip(),
+                    "stepper_labels": stepper_labels,
+                    "language": str(raw_code.get("language") or "python").strip(),
+                    # Legacy keys preserved for backward compatibility
+                    "buggy_code": primary_code,
+                    "fixed_code": secondary_code,
+                    "bug_line": highlight_line,
+                    "error_output": primary_out,
+                    "fixed_output": secondary_out,
+                    "primary_code": primary_code,
+                    "secondary_code": secondary_code,
+                    "highlight_line": highlight_line,
+                    "primary_output": primary_out,
+                    "secondary_output": secondary_out,
+                }
+
+        # Safe MetaphorType parsing (no crash on creative/direct labels)
+        raw_mt = str(vm_data.get("metaphor_type") or "direct_technical").strip().lower()
+        try:
+            metaphor_type = MetaphorType(raw_mt)
+        except ValueError:
+            self._record_parse_issue(
+                f"scene[{index}].visual_metaphor.metaphor_type",
+                raw_mt,
+                f"Unknown metaphor_type '{raw_mt}', mapped to 'custom'",
+                "warning",
+            )
+            metaphor_type = MetaphorType.CUSTOM
+
+        concept_data = data.get("concept", {}) if isinstance(data.get("concept"), dict) else {}
+        timing_data = data.get("timing", {}) if isinstance(data.get("timing"), dict) else {}
+
         return SceneSpecification(
-            scene_id=data.get("scene_id", f"scene_{index:03d}"),
-            scene_type=data.get("type", "CONTENT").upper(),
+            scene_id=str(data.get("scene_id") or f"scene_{index:03d}"),
+            scene_type=str(data.get("type") or "CONTENT").upper(),
             concept=Concept(
-                idea=data.get("concept", {}).get("idea", ""),
-                pedagogical_goal=data.get("concept", {}).get("pedagogical_goal", ""),
-                prerequisite_concepts=data.get("concept", {}).get("prerequisite_concepts", [])
+                idea=str(concept_data.get("idea") or ""),
+                pedagogical_goal=str(concept_data.get("pedagogical_goal") or ""),
+                prerequisite_concepts=list(concept_data.get("prerequisite_concepts") or []),
             ),
             visual_metaphor=VisualMetaphor(
-                abstract_concept=data.get("visual_metaphor", {}).get("abstract_concept", ""),
-                concrete_representation=data.get("visual_metaphor", {}).get("concrete_representation", ""),
-                metaphor_type=MetaphorType(data.get("visual_metaphor", {}).get("metaphor_type", "process_flow")),
-                visual_elements=visual_elements
+                abstract_concept=str(vm_data.get("abstract_concept") or ""),
+                concrete_representation=str(vm_data.get("concrete_representation") or ""),
+                metaphor_type=metaphor_type,
+                visual_elements=visual_elements,
             ),
             transformation=Transformation(
-                transformation_type=data.get("transformation", {}).get("type", ""),
-                sequence=transformation_steps
+                transformation_type=str(tr_data.get("type") or ""),
+                sequence=transformation_steps,
             ),
             constraints=Constraints(
-                max_objects=12,
-                max_text_elements=6,
+                max_objects=None,
+                max_text_elements=None,
                 text_role=TextRole.LABEL,
-                grid_alignment=True
+                grid_alignment=False,
+                allow_decorative_animation=True,
             ),
             narration=Narration(
-                text=data.get("narration", {}).get("text", ""),
+                text=narration_text,
                 semantic_beats=semantic_beats,
-                emotion=data.get("narration", {}).get("emotion", None),
-                sound_effects=data.get("narration", {}).get("sound_effects", None),
+                emotion=narr_data.get("emotion", None),
+                sound_effects=narr_data.get("sound_effects", None),
+                turns=parsed_turns or None,
             ),
             timing=Timing(
-                cognitive_duration_estimate_seconds=data.get("timing", {}).get(
+                cognitive_duration_estimate_seconds=timing_data.get(
                     "cognitive_duration_estimate_seconds", 10.0
                 )
-            )
+            ),
+            code_example=code_example,
+            video_context=copy.deepcopy(video_context) if video_context else (
+                copy.deepcopy(data["video_context"]) if isinstance(data.get("video_context"), dict) else None
+            ),
+            scene_purpose=data.get("scene_purpose"),
+            narrative_intent=data.get("narrative_intent"),
+            visual_concept=data.get("visual_concept"),
+            visual_description=data.get("visual_description"),
+            composition=data.get("composition") if isinstance(data.get("composition"), dict) else None,
+            visual_hierarchy=data.get("visual_hierarchy") if isinstance(data.get("visual_hierarchy"), list) else None,
+            camera_direction=data.get("camera_direction"),
+            character_actions=data.get("character_actions") if isinstance(data.get("character_actions"), list) else None,
+            interaction_design=data.get("interaction_design"),
+            animation_choreography=data.get("animation_choreography"),
+            transition=data.get("transition"),
+            continuity_in=data.get("continuity_in"),
+            continuity_out=data.get("continuity_out"),
+            technical_accuracy_requirements=(
+                data.get("technical_accuracy_requirements")
+                if isinstance(data.get("technical_accuracy_requirements"), list)
+                else None
+            ),
+            extension_events=extension_events,
         )
     
+    def _repair_spec_data(
+        self,
+        spec_data: Dict[str, Any],
+        index: int,
+        errors: List[str],
+        video_context: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[Optional[SceneSpecification], List[str]]:
+        """Targeted deep-copy repair: fix ONLY broken technical fields, NEVER truncate creative work."""
+        fixed_data = copy.deepcopy(spec_data)
+        repaired: List[str] = []
+
+        if not fixed_data.get("scene_id"):
+            fixed_data["scene_id"] = f"scene_{index:03d}"
+            repaired.append("scene_id")
+        if not fixed_data.get("type"):
+            fixed_data["type"] = "CONTENT"
+            repaired.append("type")
+
+        vm = fixed_data.setdefault("visual_metaphor", {})
+        elements = vm.get("visual_elements", [])
+        if not isinstance(elements, list):
+            elements = []
+            vm["visual_elements"] = elements
+            repaired.append("visual_metaphor.visual_elements")
+
+        # Repair duplicate element IDs without deleting any element
+        seen_ids = set()
+        for idx, elem in enumerate(elements):
+            if not isinstance(elem, dict):
+                continue
+            eid = str(elem.get("id") or f"elem_{index}_{idx}").strip()
+            if eid in seen_ids:
+                suffix = 2
+                while f"{eid}_{suffix}" in seen_ids:
+                    suffix += 1
+                elem["id"] = f"{eid}_{suffix}"
+                repaired.append(f"dedup_id:{eid}->{elem['id']}")
+            seen_ids.add(str(elem.get("id") or eid))
+            # Only fix truly invalid colors (valid palette & #RRGGBB hex stay untouched!)
+            if elem.get("color") and not is_valid_color_spec(str(elem["color"])):
+                elem["color"] = "BLUE"
+                repaired.append(f"color:{elem['id']}")
+
+        # Clear only broken relative_to references on elements
+        for elem in elements:
+            if isinstance(elem, dict) and elem.get("relative_to") and str(elem["relative_to"]) not in seen_ids:
+                repaired.append(f"relative_to:{elem.get('id')}")
+                elem["relative_to"] = None
+
+        # Repair transformation steps (preserve every valid creative step; zero truncation!)
+        tr = fixed_data.setdefault("transformation", {})
+        seq = tr.get("sequence", [])
+        if isinstance(seq, list):
+            valid_seq = []
+            for s_idx, step in enumerate(seq):
+                if not isinstance(step, dict):
+                    repaired.append(f"drop_malformed_step[{s_idx}]")
+                    continue
+                target = step.get("target")
+                if isinstance(target, list):
+                    target = str(target[0]) if target else ""
+                    step["target"] = target
+                    repaired.append(f"step[{s_idx}].target")
+                if target != "all" and str(target) not in seen_ids:
+                    repaired.append(f"drop_dangling_step:{target}")
+                    continue
+                if step.get("to_element") and str(step["to_element"]) not in seen_ids:
+                    step["to_element"] = None
+                    repaired.append(f"step[{s_idx}].to_element")
+                if step.get("relative_to") and str(step["relative_to"]) not in seen_ids:
+                    step["relative_to"] = None
+                    repaired.append(f"step[{s_idx}].relative_to")
+                dw = step.get("duration_weight", 1.0)
+                try:
+                    if float(dw) <= 0:
+                        step["duration_weight"] = 1.0
+                        repaired.append(f"step[{s_idx}].duration_weight")
+                except (TypeError, ValueError):
+                    step["duration_weight"] = 1.0
+                    repaired.append(f"step[{s_idx}].duration_weight")
+                if str(step.get("action") or "").lower() == "move" and not (step.get("to_position") or step.get("relative_to") or step.get("to_element")):
+                    step["to_position"] = "center"
+                    repaired.append(f"step[{s_idx}].to_position")
+                valid_seq.append(step)
+            tr["sequence"] = valid_seq
+
+        # Repair semantic beat references without removing the beat description itself
+        narr = fixed_data.setdefault("narration", {})
+        beats = narr.get("semantic_beats", [])
+        if isinstance(beats, list):
+            clean_beats = []
+            for b_idx, beat in enumerate(beats):
+                if not isinstance(beat, dict):
+                    continue
+                if not str(beat.get("visual_sync") or "").strip():
+                    repaired.append(f"drop_empty_beat[{b_idx}]")
+                    continue
+                t_elems = beat.get("target_elements", [])
+                if not isinstance(t_elems, list):
+                    t_elems = [t_elems] if t_elems else []
+                filtered = [
+                    str(t[0] if isinstance(t, list) else t)
+                    for t in t_elems
+                    if str(t[0] if isinstance(t, list) else t) in seen_ids or str(t) == "all"
+                ]
+                if len(filtered) != len(t_elems):
+                    repaired.append(f"beat[{b_idx}].target_elements")
+                beat["target_elements"] = filtered
+                clean_beats.append(beat)
+            narr["semantic_beats"] = clean_beats
+
+        # Repair non-positive timing estimate
+        timing = fixed_data.setdefault("timing", {})
+        try:
+            if float(timing.get("cognitive_duration_estimate_seconds") or 0) <= 0:
+                timing["cognitive_duration_estimate_seconds"] = 10.0
+                repaired.append("timing.cognitive_duration_estimate_seconds")
+        except (TypeError, ValueError):
+            timing["cognitive_duration_estimate_seconds"] = 10.0
+            repaired.append("timing.cognitive_duration_estimate_seconds")
+
+        try:
+            repaired_spec = self._parse_spec(fixed_data, index, video_context=video_context)
+            return repaired_spec, repaired
+        except Exception as e:
+            logger.warning(f"⚠️ Targeted repair failed for scene {index + 1}: {e}")
+            return None, repaired
+
     def _attempt_fix(
         self,
         spec_data: Dict[str, Any],
         errors: List[str]
     ) -> Optional[SceneSpecification]:
-        """Attempt to fix common specification errors."""
-        fixed_data = spec_data.copy()
-        
-        for error in errors:
-            # Fix: Too many visual elements
-            if "Too many visual elements" in error:
-                elements = fixed_data.get("visual_metaphor", {}).get("visual_elements", [])
-                fixed_data["visual_metaphor"]["visual_elements"] = elements[:8]
-            
-            # Fix: Label too long
-            if "exceeds 4 words" in error:
-                elements = fixed_data.get("visual_metaphor", {}).get("visual_elements", [])
-                for elem in elements:
-                    if elem.get("label"):
-                        words = elem["label"].split()
-                        if len(words) > 4:
-                            elem["label"] = " ".join(words[:4])
-            
-            # Fix: Too many transformation steps
-            if "Too many transformation steps" in error:
-                sequence = fixed_data.get("transformation", {}).get("sequence", [])
-                fixed_data["transformation"]["sequence"] = sequence[:12]
-            
-            # Fix: Transformation target not found in elements
-            if "not found in elements" in error:
-                # Get element IDs safely (handle list values)
-                elements = fixed_data.get("visual_metaphor", {}).get("visual_elements", [])
-                element_ids = set()
-                for elem in elements:
-                    elem_id = elem.get("id")
-                    if elem_id:
-                        # Handle list values
-                        if isinstance(elem_id, list):
-                            elem_id = str(elem_id[0]) if elem_id else None
-                        if elem_id:
-                            element_ids.add(str(elem_id))
-                
-                # Filter transformation sequence to only include valid targets
-                sequence = fixed_data.get("transformation", {}).get("sequence", [])
-                valid_sequence = []
-                for step in sequence:
-                    target = step.get("target")
-                    if isinstance(target, list):
-                        target = str(target[0]) if target else ""
-                    if str(target) in element_ids:
-                        valid_sequence.append(step)
-                
-                # CRITICAL: If ALL steps were filtered out, create basic steps from elements
-                if not valid_sequence and element_ids:
-                    logger.info(f"⚠️ All transformation steps invalid, creating fallback steps")
-                    for elem_id in list(element_ids)[:4]:  # Use first 4 elements
-                        valid_sequence.append({
-                            "step": len(valid_sequence) + 1,
-                            "action": "appear",
-                            "target": elem_id,
-                            "timing": "beat"
-                        })
-                
-                # Also filter semantic beats
-                beats = fixed_data.get("narration", {}).get("semantic_beats", [])
-                for beat in beats:
-                    if "target_elements" in beat:
-                        target_elems = beat["target_elements"]
-                        # Handle if target_elements isn't a list
-                        if not isinstance(target_elems, list):
-                            target_elems = [target_elems] if target_elems else []
-                        # Filter to valid elements, handling nested lists
-                        valid_targets = []
-                        for elem in target_elems:
-                            if isinstance(elem, list):
-                                elem = str(elem[0]) if elem else None
-                            if elem and str(elem) in element_ids:
-                                valid_targets.append(str(elem))
-                        beat["target_elements"] = valid_targets
-                
-                fixed_data["transformation"]["sequence"] = valid_sequence[:6]
-        
-        try:
-            # Re-parse and validate
-            fixed_spec = self._parse_spec(fixed_data, 0)
-            is_valid, remaining_errors = fixed_spec.validate()
-            if is_valid:
-                return fixed_spec
-            else:
-                # Even with remaining errors, return if we fixed critical issues
-                # (Some errors like "missing semantic beats" are warnings, not blockers)
-                critical_errors = [e for e in remaining_errors if "not found" in e or "Too many" in e]
-                if not critical_errors:
-                    logger.info(f"🔧 Spec has non-critical warnings, accepting anyway")
-                    return fixed_spec
-        except Exception as e:
-            logger.warning(f"⚠️ Fix attempt failed: {e}")
-        
-        return None
+        """Backward-compatible wrapper around targeted deep-copy repair."""
+        repaired_spec, _fields = self._repair_spec_data(spec_data, 0, errors)
+        return repaired_spec
     
     def suggest_metaphor(self, concept_text: str) -> Dict[str, Any]:
         """Suggest a visual metaphor for a concept based on keywords."""
@@ -1446,79 +1826,147 @@ class SceneSpecGenerator:
 
 class SpecificationValidator:
     """
-    Validation gate for scene specifications.
-    Enforces quality constraints before code generation proceeds.
+    Validation gate separating hard technical invariants from soft quality guidance.
+    Never rejects scenes for creative simplicity, complexity, or style choices.
     """
-    
+
+    # Deprecated soft-guidance reference only (NOT enforced as hard rejections).
     STRICT_RULES = {
-        "max_elements": 4,
-        "max_text_elements": 2,
-        "max_label_words": 4,
-        "max_title_words": 6,
-        "max_transformation_steps": 6,
-        "max_concept_words": 20,
-        "min_semantic_beats": 1,
+        "max_elements": None,
+        "max_text_elements": None,
+        "max_label_words": None,
+        "max_title_words": None,
+        "max_transformation_steps": None,
+        "max_concept_words": None,
+        "min_semantic_beats": 0,
     }
-    
+
     def __init__(self, strict_mode: bool = True):
         self.strict_mode = strict_mode
-    
+
+    def inspect_single(
+        self,
+        spec: SceneSpecification,
+        extra_errors: Optional[List[str]] = None,
+        extra_warnings: Optional[List[str]] = None,
+    ) -> ValidationReport:
+        """Return structured ValidationReport with hard errors, soft warnings, and multi-dimensional score."""
+        is_valid, errors, warnings = spec.validate_detailed()
+        errors = list(errors) + list(extra_errors or [])
+        warnings = list(warnings) + list(extra_warnings or [])
+        # Also include read-only code consistency checks
+        tech_errors = SceneSpecGenerator._check_code_technical_consistency(spec)
+        for te in tech_errors:
+            if te not in errors:
+                errors.append(te)
+        is_valid = len(errors) == 0
+
+        breakdown = self._score_dimensions(spec, is_valid, errors, warnings)
+        score = sum(breakdown.values()) / len(breakdown) if breakdown else 0.0
+        # Technical correctness is a hard gate
+        if not is_valid:
+            score = min(score, 0.35)
+        score = round(max(0.0, min(1.0, score)), 3)
+
+        return ValidationReport(
+            scene_id=spec.scene_id,
+            valid=is_valid,
+            errors=errors,
+            warnings=warnings,
+            score=score,
+            breakdown=breakdown,
+        )
+
+    def _score_dimensions(
+        self,
+        spec: SceneSpecification,
+        is_valid: bool,
+        errors: List[str],
+        warnings: List[str],
+    ) -> Dict[str, float]:
+        """Score quality without rewarding or penalizing raw object/animation counts."""
+        tech = 1.0 if is_valid else 0.2
+
+        has_idea = bool((spec.concept.idea or "").strip())
+        has_goal = bool((spec.concept.pedagogical_goal or "").strip())
+        pedagogy = 1.0 if (has_idea and has_goal) else (0.75 if (has_idea or has_goal) else 0.4)
+
+        has_narrative = bool(
+            (spec.scene_purpose or "").strip()
+            or (spec.narrative_intent or "").strip()
+            or (spec.scene_type or "").strip()
+        )
+        narrative = 1.0 if (spec.scene_purpose and spec.narrative_intent) else (0.85 if has_narrative else 0.6)
+
+        has_visual_intent = bool(
+            (spec.visual_concept or "").strip()
+            or (spec.visual_description or "").strip()
+            or (spec.animation_choreography or "").strip()
+            or (spec.visual_metaphor.concrete_representation or "").strip()
+            or (isinstance(spec.code_example, dict) and (spec.code_example.get("primary_code") or spec.code_example.get("buggy_code")))
+        )
+        visual_explanatory = 1.0 if has_visual_intent else 0.5
+
+        continuity = 1.0 if (spec.continuity_in or spec.continuity_out or spec.transition) else 0.8
+
+        has_narration = bool((spec.narration.text or "").strip() or spec.narration.turns)
+        has_sync = bool(spec.narration.semantic_beats or spec.narration.turns or spec.animation_choreography)
+        narration_sync = 1.0 if (has_narration and has_sync) else (0.75 if has_narration else 0.3)
+
+        # Composition: neither penalizes minimalism nor elaboration — checks clarity signals
+        composition = 0.9 if not any("High element count" in w for w in warnings) else 0.8
+        if spec.composition or spec.visual_hierarchy:
+            composition = min(1.0, composition + 0.1)
+
+        creative_fit = 1.0 if (
+            spec.visual_metaphor.metaphor_type in (MetaphorType.DIRECT_TECHNICAL, MetaphorType.CUSTOM)
+            or spec.visual_concept
+            or spec.video_context
+            or spec.extension_events
+            or spec.visual_metaphor.concrete_representation
+        ) else 0.75
+
+        return {
+            "technical_correctness": tech,
+            "pedagogical_clarity": pedagogy,
+            "narrative_coherence": narrative,
+            "visual_explanatory_value": visual_explanatory,
+            "composition_readability": composition,
+            "continuity": continuity,
+            "narration_sync": narration_sync,
+            "creative_appropriateness": creative_fit,
+        }
+
     def validate_all(
         self,
         specs: List[SceneSpecification]
     ) -> Tuple[List[SceneSpecification], List[str]]:
-        """
-        Validate all specifications and return valid ones with error report.
-        """
+        """Validate hard constraints across all specs; soft warnings never trigger rejection."""
         valid_specs = []
         all_errors = []
-        
+
         for i, spec in enumerate(specs):
-            is_valid, errors = self.validate_single(spec)
-            
-            if is_valid:
+            report = self.inspect_single(spec)
+            for w in report.warnings:
+                logger.debug(f"ℹ️ Scene {i+1} ({spec.scene_id}) soft warning: {w}")
+
+            if report.valid:
                 valid_specs.append(spec)
             else:
-                all_errors.extend([f"Scene {i+1} ({spec.scene_id}): {e}" for e in errors])
-                
-                # In non-strict mode, still include the spec but log warnings
+                all_errors.extend([f"Scene {i+1} ({spec.scene_id}): {e}" for e in report.errors])
                 if not self.strict_mode:
                     valid_specs.append(spec)
-        
+
         return valid_specs, all_errors
-    
+
     def validate_single(self, spec: SceneSpecification) -> Tuple[bool, List[str]]:
-        """Validate a single specification."""
-        # Use the built-in validation
-        return spec.validate()
-    
+        """Validate hard technical constraints for a single specification."""
+        report = self.inspect_single(spec)
+        return report.valid, report.errors
+
     def get_quality_score(self, spec: SceneSpecification) -> float:
-        """
-        Calculate a quality score for a specification (0.0 to 1.0).
-        Higher is better.
-        """
-        score = 1.0
-        
-        # Penalize for too many elements
-        elem_count = len(spec.visual_metaphor.visual_elements)
-        if elem_count > 7:
-            score -= 0.1 * (elem_count - 7)
-        
-        # Penalize for missing semantic beats
-        beat_count = len(spec.narration.semantic_beats)
-        if beat_count < 2:
-            score -= 0.15
-        
-        # Penalize for long concept ideas
-        idea_words = len(spec.concept.idea.split())
-        if idea_words > 15:
-            score -= 0.1
-        
-        # Reward for clear metaphor mapping
-        if spec.visual_metaphor.abstract_concept and spec.visual_metaphor.concrete_representation:
-            score += 0.1
-        
-        return max(0.0, min(1.0, score))
+        """Multi-dimensional quality score (0.0 to 1.0); never rewards/penalizes raw quotas."""
+        return self.inspect_single(spec).score
 
 
 # =============================================================================

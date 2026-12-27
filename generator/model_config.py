@@ -38,6 +38,18 @@ GEMINI_MODELS: List[str] = _parse_csv_env(
     ],
 )
 
+# High-intelligence Gemini models tried FIRST for Manim script generation
+# (fewer syntax/layout bugs); falls back through GEMINI_MODELS if unavailable.
+# Deduplicates the duplicate 'gemini-helium' alias to avoid burning two slow timeouts.
+GEMINI_SCRIPT_MODELS: List[str] = _parse_csv_env(
+    "GEMINI_SCRIPT_MODELS",
+    [
+        "gemini-4-hydrogen",
+        "gemini-helium",
+        *[m for m in GEMINI_MODELS if m not in ("gemini-4-hydrogen", "gemini-helium")],
+    ],
+)
+
 # Gemini 3.8 TTS models (primary expressive -> fast lite fallback)
 GEMINI_TTS_MODELS: List[str] = _parse_csv_env(
     "GEMINI_TTS_MODELS",
@@ -64,25 +76,86 @@ GEMINI_TTS_VOICE_ARSENAL: List[str] = _parse_csv_env(
 
 GEMINI_TTS_TIMEOUT_S: int = int(os.getenv("GEMINI_TTS_TIMEOUT_S", "60"))
 
+# ── Option B: 2-voice "Junior vs Senior / Spot the Bug" dialogue mode ──
+DIALOGUE_MODE_ENABLED: bool = os.getenv("DIALOGUE_MODE_ENABLED", "true").lower() == "true"
+
+# Curated (JUNIOR, SENIOR) pairs strictly from the locked 6-voice arsenal
+DIALOGUE_VOICE_PAIRS: List[Tuple[str, str]] = [
+    ("en-us-mako", "en-us-cruz"),  # Energetic junior dev + low calm senior authority
+    ("en-us-fola", "en-us-cruz"),  # Bright curious junior + steady senior mentor
+    ("en-us-zeno", "en-us-sola"),  # Sharp confident junior + relaxed senior tech lead
+    ("en-us-fola", "en-us-varo"),  # Expressive junior + laid-back reassuring senior
+]
+
+# Matching Edge TTS fallback pairs (used only if Gemini TTS fails for a turn)
+EDGE_DIALOGUE_VOICE_PAIRS: List[Tuple[str, str]] = [
+    ("en-US-AndrewNeural", "en-US-ChristopherNeural"),
+    ("en-US-AvaNeural", "en-US-ChristopherNeural"),
+    ("en-US-GuyNeural", "en-US-BrianNeural"),
+    ("en-US-AriaNeural", "en-US-BrianNeural"),
+]
+
+# Sustained acting directions passed in speechMetadata.style (never spoken aloud)
+DIALOGUE_PERSONA_STYLES = {
+    "JUNIOR": (
+        "natural young software developer, expressive, curious, conversational voice, "
+        "authentic reactions and clear articulation, natural pitch variation without exaggerated childish excitement"
+    ),
+    "SENIOR": (
+        "experienced software engineer, confident, composed, approachable voice, "
+        "deliberate emphasis on key technical details, subtle warmth and humor, never condescending or artificially dramatic"
+    ),
+}
+
+# Pacing silence budgets (milliseconds) so dialogue feels snappy, reactive, and never clipped
+DIALOGUE_INTERRUPT_GAP_MS: int = int(os.getenv("DIALOGUE_INTERRUPT_GAP_MS", "90"))
+DIALOGUE_TURN_GAP_MS: int = int(os.getenv("DIALOGUE_TURN_GAP_MS", "220"))
+DIALOGUE_REVEAL_GAP_MS: int = int(os.getenv("DIALOGUE_REVEAL_GAP_MS", "450"))
+DIALOGUE_SAME_SPEAKER_GAP_MS: int = int(os.getenv("DIALOGUE_SAME_SPEAKER_GAP_MS", "160"))
+DIALOGUE_SCENE_TAIL_MS: int = int(os.getenv("DIALOGUE_SCENE_TAIL_MS", "450"))
+
+# TTS-only phonetic replacements (captions, Whisper prompts, and metadata stay cleanly spelled)
+# Live test showed raw "Code Tapasya" merged into "KotaFasya" and "Ta-pas-ya" became "Topazia".
+TTS_PRONUNCIATION_REPLACEMENTS = [
+    (re.compile(r"\bCode\s*Tapasya\b", re.IGNORECASE), os.getenv("TTS_BRAND_PRONUNCIATION", "Code, Tah-pahs-ya")),
+]
+
+
+def apply_tts_pronunciation_fixes(text: str) -> str:
+    """Apply phonetic respellings strictly for TTS input without altering display text."""
+    if not text:
+        return ""
+    out = text
+    for pattern, repl in TTS_PRONUNCIATION_REPLACEMENTS:
+        out = pattern.sub(repl, out)
+    return out
+
 # faster-whisper model for word timestamps when Gemini TTS audio is used
 WHISPER_MODEL: str = os.getenv("WHISPER_MODEL", "small.en").strip() or "small.en"
 
-# Vocal/expression tags used by expressive TTS — stripped before Edge TTS/gTTS
-# and caption prompts without touching code syntax like Array<string> or arr[0].
+# Full official Gemini 3.8 TTS vocal/expression tag palette (40 tags) — stripped before
+# Edge TTS/gTTS and Whisper prompts without touching code syntax like Array<string> or arr[0].
 _TTS_TAG_KEYWORDS = (
-    r"pause|beat|silence|laugh(?:ter|ing)?|chuckle|giggle|snicker|sigh|gasp|"
-    r"cough|whisper(?:ing)?|breath(?:e|ing)?|yawn|groan|cry(?:ing)?|sob|pant|"
-    r"hum|scream|shout|yell|applause|music|clear(?:ing)?\s+throat|throat\s+clear|"
-    r"excited|curious|dramatic|urgent|reflective|confident|happy|sad|angry|"
-    r"nervous|calm|sarcastic|warm|cheerful|serious|surprised|surprise|soft(?:ly)?|"
-    r"loud(?:ly)?|slow(?:ly)?|fast|tone|voice|emphasis|smile|smiling"
+    r"argh|heavy\s+breath|breath(?:e|ing)?|cackle|cheer|chuckles?|cough|cry(?:ing)?|"
+    r"exhales?|gasp|giggle|groan|growl|grr|grunt|hiss|laughter|laugh(?:ing)?|"
+    r"(?:(?:short|long|medium|brief|quick)\s+)?pause|beat|silence|moan|pant|pff|phew|"
+    r"scream|shout|shriek|sighs?|sneeze|snicker|snort|sob|throat[- ]clearing|"
+    r"clear(?:ing)?\s+throat|tsk|whimper|whisper(?:s|ing)?|yawn|"
+    r"applause|music|excited|curious|dramatic|urgent|reflective|confident|happy|sad|"
+    r"angry|nervous|calm|sarcastic|warm|cheerful|serious|surprised|surprise|soft(?:ly)?|"
+    r"loud(?:ly)?|slow(?:ly)?|fast|tone|voice|emphasis|smil(?:e|ing)"
 )
 _TTS_ANGLE_TAG_RE = re.compile(
-    rf"<\s*(?:(?:short|long|medium|brief|quick)\s+)?(?:{_TTS_TAG_KEYWORDS})\b[^>]*>",
+    rf"<\s*(?:{_TTS_TAG_KEYWORDS})\s*>",
     re.IGNORECASE,
 )
 _TTS_BRACKET_TAG_RE = re.compile(
-    rf"\[\s*(?:(?:short|long|medium|brief|quick)\s+)?(?:{_TTS_TAG_KEYWORDS})\b[^\]]*\]",
+    rf"\[\s*(?:{_TTS_TAG_KEYWORDS})\s*\]",
+    re.IGNORECASE,
+)
+# Also catch malformed hyphenated/non-ASCII hallucinated tags like <throat-クリア>
+_TTS_MALFORMED_NONASCII_TAG_RE = re.compile(
+    r"<\s*[a-z]+-[^>]*[^\x00-\x7F][^>]*>|<\s*[^\x00-\x7F]+[^>]{0,20}>",
     re.IGNORECASE,
 )
 
@@ -93,6 +166,7 @@ def strip_tts_expression_tags(text: str) -> str:
         return ""
     cleaned = _TTS_ANGLE_TAG_RE.sub(" ", text)
     cleaned = _TTS_BRACKET_TAG_RE.sub(" ", cleaned)
+    cleaned = _TTS_MALFORMED_NONASCII_TAG_RE.sub(" ", cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)
     return cleaned.strip()
@@ -116,7 +190,11 @@ OPENROUTER_FREE_MODELS: List[str] = _parse_csv_env(
 )
 
 
-GEMINI_TIMEOUT_MS: int = int(os.getenv("GEMINI_TIMEOUT_MS", "90000"))
+GEMINI_TIMEOUT_MS: int = int(os.getenv("GEMINI_TIMEOUT_MS", "60000"))
+# Scene-spec/lesson-design call needs extra room so heavy reasoning models don't drop to flash-lite.
+GEMINI_SPEC_TIMEOUT_MS: int = int(os.getenv("GEMINI_SPEC_TIMEOUT_MS", "120000"))
+# Longer budget strictly for the single bulk Manim script call (4 scripts in 1 call).
+GEMINI_SCRIPT_TIMEOUT_MS: int = int(os.getenv("GEMINI_SCRIPT_TIMEOUT_MS", "210000"))
 
 _GEMINI_DEAD_MODEL_TOKENS = ("404", "not found", "deprecated")
 _GEMINI_MODEL_WIDE_TOKENS = (
@@ -130,10 +208,16 @@ def classify_gemini_error(exc: Exception) -> str:
     """Classify a Gemini failure as 'dead_model', 'model_wide', 'per_key', or 'fatal'."""
     err = str(exc).lower()
     err_type = type(exc).__name__
-    if any(tok in err for tok in _GEMINI_DEAD_MODEL_TOKENS):
+    status_code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    # Prefer explicit HTTP status codes first so '429 RESOURCE_EXHAUSTED' is never
+    # misclassified as model_wide when the message body mentions words like 'capacity'.
+    if status_code == 404 or any(tok in err for tok in _GEMINI_DEAD_MODEL_TOKENS):
         return "dead_model"
+    if status_code == 429 or "429 resource_exhausted" in err or "resource_exhausted" in err:
+        return "per_key"
     if (
-        any(tok in err for tok in _GEMINI_MODEL_WIDE_TOKENS)
+        status_code in (503, 504)
+        or any(tok in err for tok in _GEMINI_MODEL_WIDE_TOKENS)
         or err_type == "ServerError"
         or "none response" in err
         or "missing or none text" in err
