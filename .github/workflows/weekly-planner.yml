@@ -34,6 +34,9 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
           GEMINI_API_KEY_3: ${{ secrets.GEMINI_API_KEY_3 }}
+          GEMINI_API_KEY_4: ${{ secrets.GEMINI_API_KEY_4 }}
+          GEMINI_API_KEY_5: ${{ secrets.GEMINI_API_KEY_5 }}
+          GEMINI_API_KEY_6: ${{ secrets.GEMINI_API_KEY_6 }}
           FIREBASE_CREDENTIALS_BASE64: ${{ secrets.FIREBASE_CREDENTIALS_BASE64 }}
           FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
         run: |
@@ -42,7 +45,7 @@ jobs:
           if not os.environ.get("GEMINI_API_KEY", "").strip():
               print("ERROR: Missing GEMINI_API_KEY secret", file=sys.stderr)
               sys.exit(1)
-          keys = ["GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3", "FIREBASE_CREDENTIALS_BASE64", "FIREBASE_PROJECT_ID"]
+          keys = ["GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3", "GEMINI_API_KEY_4", "GEMINI_API_KEY_5", "GEMINI_API_KEY_6", "FIREBASE_CREDENTIALS_BASE64", "FIREBASE_PROJECT_ID"]
           lines = [f"{k}={os.environ[k]}" for k in keys if os.environ.get(k)]
           p = pathlib.Path(".env")
           p.write_text("\n".join(lines) + "\n", encoding="utf-8")
