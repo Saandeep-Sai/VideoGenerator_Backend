@@ -193,8 +193,9 @@ OPENROUTER_FREE_MODELS: List[str] = _parse_csv_env(
 GEMINI_TIMEOUT_MS: int = int(os.getenv("GEMINI_TIMEOUT_MS", "60000"))
 # Scene-spec/lesson-design call needs extra room so heavy reasoning models don't drop to flash-lite.
 GEMINI_SPEC_TIMEOUT_MS: int = int(os.getenv("GEMINI_SPEC_TIMEOUT_MS", "120000"))
-# Longer budget strictly for the single bulk Manim script call (4 scripts in 1 call).
-GEMINI_SCRIPT_TIMEOUT_MS: int = int(os.getenv("GEMINI_SCRIPT_TIMEOUT_MS", "210000"))
+# Longer budget strictly for the single bulk Manim script call (4 scripts in 1 call;
+# heavy reasoning models like gemini-4-hydrogen / gemini-helium need extra room).
+GEMINI_SCRIPT_TIMEOUT_MS: int = int(os.getenv("GEMINI_SCRIPT_TIMEOUT_MS", "420000"))
 
 _GEMINI_DEAD_MODEL_TOKENS = ("404", "not found", "deprecated")
 _GEMINI_MODEL_WIDE_TOKENS = (

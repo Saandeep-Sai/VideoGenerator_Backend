@@ -8,9 +8,8 @@ on:
         required: false
         type: string
         default: ''
-  schedule:
-    # Mon-Sat: 9:00 AM, 12:00 PM, 3:00 PM, 6:00 PM IST (03:30, 06:30, 09:30, 12:30 UTC)
-    - cron: '30 3,6,9,12 * * 1-6'
+  # Schedule moved to cron-job.org (Mon-Sat 9:00 AM, 12:00 PM, 3:00 PM, 6:00 PM IST)
+  # to avoid GitHub Actions cron delays and duplicate runs.
 
 concurrency:
   group: short-generation
@@ -23,7 +22,7 @@ permissions:
 jobs:
   generate-and-upload:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     container:
       image: ghcr.io/saandeep-sai/videogen-runner:latest
       credentials:
