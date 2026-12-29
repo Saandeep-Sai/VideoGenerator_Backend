@@ -91,12 +91,12 @@
           "outline": "Concluding our branching series, we compare Gitflow with trunk-based development for rapid CI/CD pipelines. This contrasts directly with the heavier branch model learned in Part 5.",
           "scheduled_day": "tuesday",
           "scheduled_slot": 2,
-          "status": "pending",
+          "status": "completed",
           "video_id": null,
-          "youtube_video_id": null,
-          "narration_summary": null,
+          "youtube_video_id": "e4Hpd01NocQ",
+          "narration_summary": "",
           "previous_part_summary": "",
-          "generated_at": null,
+          "generated_at": "2026-12-29T12:04:53.858666+05:30",
           "error": null,
           "retry_count": 0
         }
