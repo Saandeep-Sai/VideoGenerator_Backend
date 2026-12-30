@@ -188,12 +188,12 @@
           "outline": "Concluding the series, we orchestrate our networked containers and volumes using a single docker-compose.yml file. This unifies all previous lessons into a seamless local development workflow.",
           "scheduled_day": "wednesday",
           "scheduled_slot": 4,
-          "status": "pending",
+          "status": "completed",
           "video_id": null,
-          "youtube_video_id": null,
-          "narration_summary": null,
+          "youtube_video_id": "yMGG2mpQMlE",
+          "narration_summary": "",
           "previous_part_summary": "",
-          "generated_at": null,
+          "generated_at": "2026-12-30T18:15:58.968973+05:30",
           "error": null,
           "retry_count": 0
         }
