@@ -285,12 +285,12 @@
           "outline": "Concluding our async series, we tackle race conditions and use Promise.race to manage competing asynchronous operations. This addresses edge cases stemming from the parallel execution model in Part 5.",
           "scheduled_day": "friday",
           "scheduled_slot": 2,
-          "status": "pending",
+          "status": "completed",
           "video_id": null,
-          "youtube_video_id": null,
-          "narration_summary": null,
+          "youtube_video_id": "18BTd5KsLj4",
+          "narration_summary": "",
           "previous_part_summary": "",
-          "generated_at": null,
+          "generated_at": "2027-01-01T12:06:56.570132+05:30",
           "error": null,
           "retry_count": 0
         }
