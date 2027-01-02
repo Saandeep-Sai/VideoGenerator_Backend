@@ -382,12 +382,12 @@
           "outline": "Concluding our performance series, we apply indexing and execution plan analysis to optimize sluggish multi-table JOINs. This integrates all previous lessons into solving a complex real-world query bottleneck.",
           "scheduled_day": "saturday",
           "scheduled_slot": 4,
-          "status": "pending",
+          "status": "completed",
           "video_id": null,
-          "youtube_video_id": null,
-          "narration_summary": null,
+          "youtube_video_id": "QeyG6zvnRms",
+          "narration_summary": "",
           "previous_part_summary": "",
-          "generated_at": null,
+          "generated_at": "2027-01-02T18:11:28.594618+05:30",
           "error": null,
           "retry_count": 0
         }
